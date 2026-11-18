@@ -1,0 +1,22 @@
+{
+  "name": "padbox",
+  "version": "0.1.0",
+  "description": "Turn an old iPad 4 (iOS 10) into a desk panel for your PC: stats, clock, weather, media and Claude Code sessions.",
+  "private": true,
+  "license": "MIT",
+  "main": "server/index.js",
+  "scripts": {
+    "start": "node server/index.js",
+    "check": "node scripts/check-es5.js",
+    "icon": "node scripts/make-icon.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "systeminformation": "^5.23.0"
+  },
+  "devDependencies": {
+    "acorn": "^8.12.0"
+  }
+}
