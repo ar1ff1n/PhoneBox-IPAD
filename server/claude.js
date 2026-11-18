@@ -214,4 +214,11 @@ function start(onUpdate, isActive) {
   loop();
 }
 
-module.exports = { start, get: () => latest, scan, prettyModel };
+function titleFor(sessionId) {
+  for (const rec of files.values()) {
+    if (rec.id === sessionId) return rec.title || (rec.cwd ? path.basename(rec.cwd) : null);
+  }
+  return null;
+}
+
+module.exports = { start, get: () => latest, scan, prettyModel, titleFor };

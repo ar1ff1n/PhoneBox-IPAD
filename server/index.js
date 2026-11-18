@@ -11,7 +11,13 @@ const stats = require('./stats');
 const media = require('./media');
 const weather = require('./weather');
 const claude = require('./claude');
+const deck = require('./deck');
+const procs = require('./procs');
+const notes = require('./notes');
+const approvals = require('./approvals');
 const pkg = require('../package.json');
+
+const PAGES = ['home', 'deck', 'desk', 'system', 'claude'];
 
 const PUBLIC = path.join(__dirname, '..', 'public');
 const TYPES = {
@@ -23,7 +29,8 @@ const TYPES = {
 };
 
 // ---------------------------------------------------------------- state & SSE
-const state = { stats: null, media: null, weather: null, claude: null };
+// Kept state: sent in full to every new panel. Transient events (notify, goto) are not kept.
+const state = { stats: null, media: null, weather: null, claude: null, procs: null, deck: null, notes: null, approvals: [] };
 const clients = new Set();
 let lastRequest = 0;
 
@@ -34,11 +41,29 @@ function send(res, event, data) {
   res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
 }
 
+function broadcast(kind, data) {
+  for (const res of clients) send(res, kind, data);
+}
+
 function update(kind) {
   return (data) => {
     state[kind] = data;
-    for (const res of clients) send(res, kind, data);
+    broadcast(kind, data);
   };
+}
+
+let notifySeq = 0;
+function notify(n) {
+  const msg = {
+    id: ++notifySeq,
+    title: String(n.title || '').slice(0, 120),
+    text: String(n.text || n.message || '').slice(0, 500),
+    level: ['info', 'success', 'warning', 'error'].indexOf(n.level) >= 0 ? n.level : 'info',
+    sound: n.sound !== false
+  };
+  if (!msg.title && !msg.text) return null;
+  broadcast('notify', msg);
+  return msg;
 }
 
 function buildId() {
@@ -49,9 +74,10 @@ function buildId() {
   return h.digest('hex').slice(0, 10);
 }
 let build = buildId();
+const hello = () => ({ build, version: pkg.version, notifyFinished: config.claude.notifyFinished !== false });
 setInterval(() => {
   const b = buildId();
-  if (b !== build) { build = b; for (const res of clients) send(res, 'hello', { build, version: pkg.version }); }
+  if (b !== build) { build = b; for (const res of clients) send(res, 'hello', hello()); }
 }, 3000);
 
 setInterval(() => { for (const res of clients) res.write(': ping\n\n'); }, 15000);
@@ -77,6 +103,11 @@ function authed(req, url) {
   return tokenOk(url.searchParams.get('t')) || tokenOk(req.headers['x-token']) || tokenOk(cookies(req).padbox);
 }
 
+function isLoopback(req) {
+  const a = req.socket.remoteAddress || '';
+  return a === '127.0.0.1' || a === '::1' || a === '::ffff:127.0.0.1';
+}
+
 // ---------------------------------------------------------------- helpers
 function json(res, code, data) {
   const body = JSON.stringify(data);
@@ -84,18 +115,41 @@ function json(res, code, data) {
   res.end(body);
 }
 
-function readBody(req) {
+function readRaw(req, limit) {
   return new Promise((resolve) => {
     let size = 0;
     const chunks = [];
     req.on('data', (c) => {
       size += c.length;
-      if (size > 4096) { req.destroy(); resolve({}); return; }
+      if (size > limit) { req.destroy(); resolve(null); return; }
       chunks.push(c);
     });
-    req.on('end', () => {
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')); } catch (e) { resolve({}); }
-    });
+    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('error', () => resolve(null));
+  });
+}
+
+async function readBody(req, limit) {
+  const raw = await readRaw(req, limit || 4096);
+  try { return JSON.parse(raw || '{}') || {}; } catch (e) { return {}; }
+}
+
+// Claude Code's PermissionRequest hook (see scripts/claude-hook.js). Local only.
+async function claudeHook(req, res) {
+  const noDecision = () => { if (!res.writableEnded) { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(''); } };
+  if (!isLoopback(req)) return json(res, 403, { error: 'local only' });
+  const input = await readBody(req, 2 * 1024 * 1024);
+  // No iPad watching, prompts turned off, or a question rather than a permission: let the terminal handle it.
+  if (!config.claude.prompts || !input.tool_name || input.tool_name === 'AskUserQuestion' || clients.size === 0) return noDecision();
+  const info = approvals.describe(input, claude.titleFor(String(input.session_id || '')));
+  const timeout = Math.min(3600, Math.max(10, config.claude.promptTimeoutSec)) * 1000;
+  const decision = await approvals.ask(info, timeout, res);
+  if (!decision) return noDecision();
+  json(res, 200, {
+    hookSpecificOutput: {
+      hookEventName: 'PermissionRequest',
+      decision: decision === 'allow' ? { behavior: 'allow' } : { behavior: 'deny', message: 'Denied from the PadBox panel on the iPad.' }
+    }
   });
 }
 
@@ -124,7 +178,27 @@ async function route(req, res) {
   const p = url.pathname;
 
   if (!p.startsWith('/api/')) return serveStatic(req, res, url);
-  if (!authed(req, url)) return json(res, 401, { error: 'not paired' });
+  if (p === '/api/hooks/claude/permission' && req.method === 'POST') return claudeHook(req, res);
+
+  // Webhooks: scripts on this PC may call them without the token; other devices need it.
+  const hook = p === '/api/notify' || /^\/api\/goto\/[a-z]+$/.test(p);
+  if (!authed(req, url) && !(hook && isLoopback(req))) return json(res, 401, { error: 'not paired' });
+
+  if (p === '/api/notify' && req.method === 'POST') {
+    const raw = await readRaw(req, 8192);
+    let body;
+    try { body = JSON.parse(raw); } catch (e) { body = null; }
+    if (!body || typeof body !== 'object') body = { text: String(raw || '').trim() };
+    const msg = notify(body);
+    return msg ? json(res, 200, { ok: true, panels: clients.size }) : json(res, 400, { error: 'empty notification' });
+  }
+  if (hook && req.method === 'POST') {
+    const name = p.slice('/api/goto/'.length);
+    if (PAGES.indexOf(name) < 0) return json(res, 404, { error: 'pages: ' + PAGES.join(', ') });
+    broadcast('goto', { page: name });
+    return json(res, 200, { ok: true, panels: clients.size });
+  }
+
   lastRequest = Date.now();
 
   if (p === '/api/stream' && req.method === 'GET') {
@@ -137,7 +211,7 @@ async function route(req, res) {
     });
     // 2 KB of padding: some older WebKit builds buffer the first chunk of a stream.
     res.write(':' + ' '.repeat(2048) + '\nretry: 3000\n\n');
-    send(res, 'hello', { build, version: pkg.version });
+    send(res, 'hello', hello());
     for (const k of Object.keys(state)) if (state[k]) send(res, k, state[k]);
     clients.add(res);
     req.on('close', () => clients.delete(res));
@@ -145,7 +219,7 @@ async function route(req, res) {
   }
 
   if (p === '/api/state' && req.method === 'GET') {
-    return json(res, 200, Object.assign({ hello: { build, version: pkg.version } }, state));
+    return json(res, 200, Object.assign({ hello: hello() }, state));
   }
 
   if (p === '/api/art' && req.method === 'GET') {
@@ -160,6 +234,41 @@ async function route(req, res) {
   if (m && req.method === 'POST') {
     const body = await readBody(req);
     return json(res, 200, await media.action(m[1], body.level));
+  }
+
+  const d = p.match(/^\/api\/deck\/(\d+)$/);
+  if (d && req.method === 'POST') {
+    const r = await deck.press(Number(d[1]));
+    if (!r.ok) console.error('[deck]', r.error);
+    return json(res, 200, r);
+  }
+
+  if (p === '/api/procs/watch' && req.method === 'POST') {
+    procs.watch();
+    return json(res, 200, { ok: true });
+  }
+  if (p === '/api/procs/end' && req.method === 'POST') {
+    const body = await readBody(req);
+    const r = procs.end(body.name);
+    console.log('[procs] end', body.name, '->', r.ok ? `${r.ended} ended` : r.error);
+    return json(res, 200, r);
+  }
+
+  if (p === '/api/notes' && req.method === 'POST') {
+    const body = await readBody(req, 64 * 1024);
+    update('notes')(Object.assign({}, notes.setText(body.text)));
+    return json(res, 200, { ok: true });
+  }
+  if (p === '/api/checklist' && req.method === 'POST') {
+    const body = await readBody(req, 64 * 1024);
+    update('notes')(Object.assign({}, notes.setChecklist(body.items)));
+    return json(res, 200, { ok: true });
+  }
+
+  const a = p.match(/^\/api\/approvals\/([a-f0-9]+)$/);
+  if (a && req.method === 'POST') {
+    const body = await readBody(req);
+    return json(res, 200, { ok: approvals.answer(a[1], body.decision) });
   }
 
   if (p === '/api/weather/city' && req.method === 'POST') {
@@ -215,6 +324,10 @@ stats.start(update('stats'), isActive);
 media.start(update('media'), isActive);
 weather.start(update('weather'));
 claude.start(update('claude'), isActive);
+procs.start(update('procs'));
+state.deck = deck.list();
+state.notes = Object.assign({}, notes.get());
+approvals.setOnChange(update('approvals'));
 
 function shutdown() { media.stop(); process.exit(0); }
 process.on('SIGINT', shutdown);

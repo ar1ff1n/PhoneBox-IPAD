@@ -1,7 +1,8 @@
 # PadBox
 
 Turn an old **iPad 4** (or any iPad stuck on iOS 10) into a desk panel for your Windows PC: a big clock,
-weather, Now Playing with media and volume controls, live PC stats, and your Claude Code sessions.
+weather, Now Playing with media and volume controls, a shortcut deck, timers, notes, live PC stats and
+processes, and your Claude Code sessions, including answering Claude Code's permission prompts from the iPad.
 
 Inspired by [PhoneBox](https://github.com/ersinkoc/phonebox), which does this for old Android phones.
 PadBox is a separate, much smaller project written for the iPad's limits.
@@ -12,7 +13,7 @@ PadBox is a separate, much smaller project written for the iPad's limits.
  iPad 4 (Safari, full screen)                    Windows PC
  ┌──────────────────────────┐   Wi-Fi / LAN    ┌──────────────────────────────┐
  │ public/  (ES5 web panel) │ ◄──────────────► │ server/  (Node.js agent)     │
- │  swipe: Home·System·AI   │  HTTP + SSE      │  stats    systeminformation  │
+ │  Home·Deck·Desk·Sys·AI   │  HTTP + SSE      │  stats    systeminformation  │
  └──────────────────────────┘  :8765           │  media    helper.ps1 (WinRT) │
                                                │  weather  Open-Meteo         │
                                                │  claude   ~/.claude/projects │
@@ -50,14 +51,80 @@ On the iPad:
 
 | Page | What's on it |
 |---|---|
-| **Home** | Clock (tap it to dim the screen at night), weather (tap to set your city), Now Playing with previous / play-pause / next, volume slider and mute, CPU / RAM / GPU meters and a one-line Claude Code summary |
-| **System** | CPU, memory, GPU and network charts (last 60 s), per-core load, disks |
+| **Home** | Clock (tap it to dim the screen at night) with any running timer, weather with sunrise/sunset, moon phase and air quality (tap to set your city), Now Playing with previous / play-pause / next, volume slider and mute, CPU / RAM / GPU meters and a one-line Claude Code summary |
+| **Deck** | Up to 16 big buttons that open apps, folders and websites, run programs or press key combos on the PC |
+| **Desk** | Pomodoro (25/5, long break every 4 rounds), countdown timer and stopwatch with a full-screen alarm; a notepad and a checklist saved on the PC |
+| **System** | CPU, memory, GPU and network charts (last 60 s), per-core load, disks, and the top apps by CPU with tap-to-end |
 | **Claude Code** | Recent sessions with status (*Working*, *Thinking*, *Needs you*, *Your turn*, *Idle*), project, branch, model, current tool and token use; today's totals |
 
 Swipe left and right or tap the dots to change pages. The panel remembers the last page.
+On top of any page: notifications from webhooks, a "Claude finished" note when a session hands back to you,
+and Claude Code permission prompts (see below).
+
+**Sound** (alarms, notification chimes) starts working after your first tap on the panel, because iOS only
+lets pages play sound after a touch. The iPad's mute switch also silences it.
 
 **Claude Code status** is read from the local transcripts and is a best guess: *Needs you* means a tool call
 has been pending for over 90 seconds, which is usually a permission prompt.
+
+**Ending apps** asks for confirmation and ends every process with that name (e.g. all of `chrome`).
+Windows' own processes (`svchost`, `explorer`, `csrss` and so on) are locked and can't be ended from the iPad.
+
+## Shortcut deck
+
+The deck lives in `config.json` under `"deck"` (12 useful Windows buttons are added on first run). The iPad
+only sends a button's number, so it can run nothing that isn't in this file. Each button has a `label`, an
+`icon` (an emoji; iOS 10 only has emoji up to Unicode 9, so newer ones show as boxes), an optional `color`,
+and one action:
+
+```json
+"deck": [
+  { "label": "Downloads", "icon": "⬇️", "open": "%USERPROFILE%\\Downloads" },
+  { "label": "GitHub",    "icon": "🐙", "open": "https://github.com" },
+  { "label": "Settings",  "icon": "⚙️", "open": "ms-settings:" },
+  { "label": "Lock PC",   "icon": "🔒", "run": "rundll32.exe", "args": ["user32.dll,LockWorkStation"] },
+  { "label": "VS Code",   "icon": "💻", "run": "code", "args": ["C:\\Projects\\padbox"] },
+  { "label": "Mute mic",  "icon": "🎙", "keys": "win+alt+k", "color": "#3a2229" }
+]
+```
+
+- `open`: a file, folder, URL or `ms-settings:` page, opened like a double-click. `%VARS%` are expanded.
+- `run`: a program and its `args`, started directly (no shell).
+- `keys`: a key combo such as `ctrl+shift+esc`, `win+d`, `alt+f4`, `ctrl+alt+t`, `f5`, `volumeup`, `playpause`.
+  Windows ignores synthetic `win+l` and `ctrl+alt+del`; use the Lock PC `run` example instead.
+
+Restart PadBox after editing. Mistakes (like an unknown key name) are printed when it starts.
+
+## Notifications & page switching (webhooks)
+
+Anything on the PC can push to the iPad: scripts, build tools, CI runners, schedulers.
+
+```powershell
+curl.exe -X POST http://127.0.0.1:8765/api/notify -d "Coffee is ready"
+curl.exe -X POST http://127.0.0.1:8765/api/notify -H "Content-Type: application/json" -d '{\"title\":\"Build passed\",\"text\":\"main is green\",\"level\":\"success\"}'
+curl.exe -X POST http://127.0.0.1:8765/api/goto/system
+```
+
+`level` is `info`, `success`, `warning` or `error`; add `"sound": false` for a silent one. Pages are `home`,
+`deck`, `desk`, `system` and `claude`. Calls from the PC itself need no token; from other machines add
+`?t=<token>`. Notifications aren't stored: a panel that is offline at that moment misses them.
+
+## Claude Code permission prompts
+
+PadBox can show Claude Code's *"Allow this command?"* prompts on the iPad, with **Allow** and **Deny**. It's
+opt-in, because it adds a hook to your Claude Code settings:
+
+```powershell
+npm run hook:install     # adds a PermissionRequest hook to ~/.claude/settings.json (backup: settings.json.padbox.bak)
+npm run hook:status
+npm run hook:uninstall   # removes only PadBox's entry
+```
+
+Restart running Claude Code sessions after installing. The hook sends each prompt to PadBox on `127.0.0.1`
+and waits. **Nothing is ever approved by default:** if PadBox isn't running, no iPad is connected, nobody answers
+within `claude.promptTimeoutSec`, or you answer in the terminal first, Claude Code simply asks in the terminal as
+usual. Questions (`AskUserQuestion`) always stay in the terminal. Set `claude.prompts` to `false` to switch the
+feature off without uninstalling the hook.
 
 ## Configuration
 
@@ -74,6 +141,12 @@ has been pending for over 90 seconds, which is usually a permission prompt.
 | `claude.dir` | `~/.claude/projects` | Where Claude Code keeps transcripts |
 | `claude.windowHours` | `24` | How far back to list sessions |
 | `claude.maxSessions` | `8` | Cards on the Claude page |
+| `claude.prompts` | `true` | Show permission prompts on the iPad (needs `npm run hook:install`) |
+| `claude.promptTimeoutSec` | `120` | How long a prompt waits on the iPad before falling back to the terminal. Run `npm run hook:install` again after changing it |
+| `claude.notifyFinished` | `true` | "Claude finished" notification when a session hands back to you |
+| `deck` | 12 Windows shortcuts | Shortcut deck buttons (see above) |
+
+Notes and the checklist are stored in `data/notes.json`.
 
 ## Development
 
@@ -94,20 +167,25 @@ iPad sees; the arrow keys change pages. Editing anything in `public/` reloads co
 ### Layout
 
 ```
-server/index.js    HTTP server, pairing, SSE stream, control endpoints
-server/stats.js    CPU / RAM / GPU / network / disks
-server/media.js    talks to helper.ps1 (Now Playing, media keys, volume)
-server/helper.ps1  WinRT media session + Core Audio, one long-lived PowerShell process
-server/weather.js  Open-Meteo
-server/claude.js   incremental parser for Claude Code transcripts
-public/            the iPad panel (index.html, style.css, app.js, icons)
-scripts/           ES5 check, icon generator
+server/index.js      HTTP server, pairing, SSE stream, control endpoints, webhooks
+server/stats.js      CPU / RAM / GPU / network / disks
+server/procs.js      top processes and ending them
+server/media.js      talks to helper.ps1 (Now Playing, media keys, volume)
+server/helper.ps1    WinRT media session, Core Audio, key presses, process list (one long-lived PowerShell)
+server/deck.js       shortcut deck
+server/notes.js      notes and checklist storage
+server/approvals.js  Claude Code permission prompts
+server/weather.js    Open-Meteo forecast, sunrise/sunset, air quality
+server/claude.js     incremental parser for Claude Code transcripts
+public/              the iPad panel (index.html, style.css, app.js, icons)
+scripts/             ES5 check, icon generator, Claude Code hook installer
 ```
 
 ## Platform notes
 
-Media and volume use Windows APIs (Windows 10 1809 or later). On macOS or Linux the agent still runs and
-serves stats, weather and Claude Code sessions; the media card says media control needs Windows.
+Media, volume, key combos and the process list use Windows APIs (Windows 10 1809 or later). On macOS or Linux
+the agent still runs and serves stats, weather, the deck's `open`/`run` buttons, timers, notes and Claude Code
+sessions; the Windows-only parts say so on the panel.
 GPU load comes from `nvidia-smi` on NVIDIA cards; CPU temperature usually needs admin rights on Windows
 and is hidden when unavailable.
 

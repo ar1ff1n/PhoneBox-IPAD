@@ -35,11 +35,20 @@ async function refresh() {
     const imperial = config.weather.units === 'imperial';
     const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + loc.lat + '&longitude=' + loc.lon +
       '&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day' +
-      '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max' +
+      '&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset' +
       '&timezone=auto&forecast_days=5' +
       (imperial ? '&temperature_unit=fahrenheit&wind_speed_unit=mph' : '');
     const d = await getJson(url);
     const c = d.current;
+    // Air quality is a separate Open-Meteo API; the card works without it.
+    let air = null;
+    try {
+      const a = await getJson('https://air-quality-api.open-meteo.com/v1/air-quality?latitude=' + loc.lat +
+        '&longitude=' + loc.lon + '&current=us_aqi,european_aqi,pm2_5,pm10&timezone=auto');
+      if (a.current) air = { usAqi: a.current.us_aqi, euAqi: a.current.european_aqi, pm25: a.current.pm2_5, pm10: a.current.pm10 };
+    } catch (e) { /* optional */ }
+    // "2026-11-18T07:12" is local time at the location: keep just HH:MM.
+    const hhmm = (s) => (typeof s === 'string' && s.length >= 16 ? s.slice(11, 16) : null);
     latest = {
       configured: true,
       place: loc.name,
@@ -59,6 +68,8 @@ async function refresh() {
         min: Math.round(d.daily.temperature_2m_min[i]),
         rain: d.daily.precipitation_probability_max ? d.daily.precipitation_probability_max[i] : null
       })),
+      sun: d.daily.sunrise ? { rise: hhmm(d.daily.sunrise[0]), set: hhmm(d.daily.sunset[0]) } : null,
+      air,
       updated: Date.now()
     };
   } catch (e) {

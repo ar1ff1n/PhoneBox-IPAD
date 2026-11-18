@@ -8,7 +8,10 @@
   "scripts": {
     "start": "node server/index.js",
     "check": "node scripts/check-es5.js",
-    "icon": "node scripts/make-icon.js"
+    "icon": "node scripts/make-icon.js",
+    "hook:install": "node scripts/claude-hook.js install",
+    "hook:uninstall": "node scripts/claude-hook.js uninstall",
+    "hook:status": "node scripts/claude-hook.js status"
   },
   "engines": {
     "node": ">=18"

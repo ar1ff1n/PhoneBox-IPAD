@@ -49,6 +49,35 @@ public static class PadAudio {
 
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     public static void Key(byte vk) { keybd_event(vk, 0, 1, UIntPtr.Zero); keybd_event(vk, 0, 3, UIntPtr.Zero); }
+
+    // Navigation, Windows and media keys need the "extended key" flag.
+    static bool Extended(byte vk) {
+        return (vk >= 0x21 && vk <= 0x2E) || vk == 0x5B || vk == 0x5C || (vk >= 0xA6 && vk <= 0xB7) || vk == 0x6F || vk == 0x90;
+    }
+    // Presses keys in order (modifiers first) and releases them in reverse: "ctrl,shift,esc".
+    public static void Combo(byte[] vks) {
+        foreach (var vk in vks) keybd_event(vk, 0, Extended(vk) ? 1u : 0u, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(30);
+        for (int i = vks.Length - 1; i >= 0; i--) keybd_event(vks[i], 0, (Extended(vks[i]) ? 1u : 0u) | 2u, UIntPtr.Zero);
+    }
+}
+
+public static class PadSys {
+    // [pid, "name", cpuMs, workingSetBytes] for every process, as a JSON array.
+    public static string Procs() {
+        var sb = new System.Text.StringBuilder("[");
+        foreach (var p in System.Diagnostics.Process.GetProcesses()) {
+            long cpu = 0, mem = 0;
+            try { cpu = (long)p.TotalProcessorTime.TotalMilliseconds; } catch { }
+            try { mem = p.WorkingSet64; } catch { }
+            if (sb.Length > 1) sb.Append(',');
+            sb.Append('[').Append(p.Id).Append(",\"")
+              .Append(p.ProcessName.Replace("\\", "\\\\").Replace("\"", "\\\""))
+              .Append("\",").Append(cpu).Append(',').Append(mem).Append(']');
+            p.Dispose();
+        }
+        return sb.Append(']').ToString();
+    }
 }
 "@
 
@@ -163,10 +192,22 @@ while ($true) {
     $line = [Console]::In.ReadLine()
     if ($null -eq $line) { break }
     $parts = $line.Trim().Split(' ')
+    $r = $null
+    $raw = $null   # set when a command already produced its JSON
     try {
         switch ($parts[0]) {
             'state'     { $r = Get-State }
             'net'       { $r = Get-Net }
+            'procs'     {
+                # Already JSON; skip ConvertTo-Json, which is slow for hundreds of rows.
+                $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+                $raw = '{"ok":true,"at":' + $now + ',"procs":' + [PadSys]::Procs() + '}'
+            }
+            'keys'      {
+                $vks = [byte[]]($parts[1].Split(',') | ForEach-Object { [byte][int]$_ })
+                [PadAudio]::Combo($vks)
+                $r = @{ ok = $true }
+            }
             'art'       { $r = Get-Art }
             'playpause' { $r = Invoke-Media 'playpause' }
             'next'      { $r = Invoke-Media 'next' }
@@ -182,6 +223,7 @@ while ($true) {
     } catch {
         $r = @{ ok = $false; error = $_.Exception.Message }
     }
-    [Console]::Out.WriteLine(($r | ConvertTo-Json -Compress -Depth 4))
+    if ($null -eq $raw) { $raw = ($r | ConvertTo-Json -Compress -Depth 4) }
+    [Console]::Out.WriteLine($raw)   # exactly one line per command
     [Console]::Out.Flush()
 }

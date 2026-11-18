@@ -1,10 +1,10 @@
 /* PadBox panel. Plain ES5 on purpose: it must run unmodified in iOS 10 Safari
    (iPad 4). No let/const, arrow functions, template literals, fetch or
-   Promise-only APIs. `npm run check` enforces the syntax part. */
+   Promise-only APIs. `npm run check` enforces it. */
 (function () {
   'use strict';
 
-  // ------------------------------------------------------------------ utils
+  // ================================================================== utils
   function $(id) { return document.getElementById(id); }
   function text(el, s) { if (el.textContent !== s) el.textContent = s; }
   function pad(n) { return n < 10 ? '0' + n : String(n); }
@@ -43,8 +43,14 @@
     return (h ? h + ':' + pad(m) : m) + ':' + pad(s % 60);
   }
   function pct(v) { return v == null ? '--' : Math.round(v) + '%'; }
+  function randId() { return Math.random().toString(36).slice(2, 10); }
+  function within(el, test) {
+    while (el && el !== document) { if (test(el)) return true; el = el.parentNode; }
+    return false;
+  }
+  function isField(el) { return el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'); }
 
-  // ------------------------------------------------------------------ token & requests
+  // ================================================================== token & requests
   var TOKEN = (function () {
     var m = /[?&]t=([^&#]+)/.exec(window.location.search);
     if (m) { store('padbox.t', decodeURIComponent(m[1])); return decodeURIComponent(m[1]); }
@@ -56,7 +62,7 @@
   function request(method, path, body, cb) {
     var x = new XMLHttpRequest();
     x.open(method, api(path), true);
-    x.timeout = 10000;
+    x.timeout = 15000;
     x.onreadystatechange = function () {
       if (x.readyState !== 4) return;
       var data = null;
@@ -71,17 +77,71 @@
     }
   }
 
-  // ------------------------------------------------------------------ pages & swipe
+  // ================================================================== sound
+  // iOS only lets a page make sound after a touch, so the context is unlocked on the first tap.
+  var audio = null;
+  function unlockAudio() {
+    if (audio) return;
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    try {
+      audio = new Ctx();
+      var b = audio.createBuffer(1, 1, 22050), s = audio.createBufferSource();
+      s.buffer = b; s.connect(audio.destination);
+      if (s.start) s.start(0); else s.noteOn(0);
+    } catch (e) { audio = null; }
+  }
+  document.addEventListener('touchend', unlockAudio, false);
+  document.addEventListener('click', unlockAudio, false);
+
+  function beep(freqs, len) {
+    if (!audio) return;
+    var t = audio.currentTime + 0.02;
+    for (var i = 0; i < freqs.length; i++) {
+      var o = audio.createOscillator(), g = audio.createGain();
+      o.type = 'sine';
+      o.frequency.value = freqs[i];
+      o.connect(g); g.connect(audio.destination);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.35, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + (len || 0.22));
+      if (o.start) { o.start(t); o.stop(t + (len || 0.22) + 0.05); } else { o.noteOn(t); o.noteOff(t + (len || 0.22) + 0.05); }
+      t += (len || 0.22) + 0.06;
+    }
+  }
+
+  // ================================================================== toasts
+  function toast(title, body, level, sound) {
+    var el = document.createElement('div');
+    el.className = 'toast ' + (level || 'info');
+    el.innerHTML = (title ? '<b>' + esc(title) + '</b>' : '') + (body ? '<span>' + esc(body) + '</span>' : '');
+    var box = $('toasts');
+    box.insertBefore(el, box.firstChild);
+    while (box.children.length > 4) box.removeChild(box.lastChild);
+    setTimeout(function () { el.className += ' in'; }, 20);
+    var remove = function () {
+      el.className = el.className.replace(' in', '');
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 300);
+    };
+    el.addEventListener('click', remove, false);
+    setTimeout(remove, level === 'error' ? 12000 : 8000);
+    if (sound) beep(level === 'error' ? [440, 330] : [880, 1175]);
+  }
+
+  // ================================================================== pages & swipe
+  var PAGE_IDS = ['home', 'deck', 'desk', 'system', 'claude'];
   var pagesEl = $('pages');
   var pages = pagesEl.getElementsByClassName('page');
   var dotsEl = $('dots');
   var page = Math.min(pages.length - 1, Math.max(0, parseInt(store('padbox.page'), 10) || 0));
   var width = 0;
 
+  function pageId() { return PAGE_IDS[page]; }
   function layoutPages() {
     width = $('viewport').clientWidth;
     for (var i = 0; i < pages.length; i++) pages[i].style.left = (i * width) + 'px';
     setOffset(-page * width, false);
+    layoutDeck();
   }
   function setOffset(x, anim) {
     pagesEl.className = anim ? 'anim' : '';
@@ -95,6 +155,8 @@
     setOffset(-page * width, true);
     var dots = dotsEl.children;
     for (var d = 0; d < dots.length; d++) dots[d].className = d === page ? 'on' : '';
+    if (document.activeElement && isField(document.activeElement)) document.activeElement.blur();
+    if (pageId() === 'system') watchProcs();
     renderVisible();
   }
   for (var di = 0; di < pages.length; di++) {
@@ -106,17 +168,20 @@
   }
 
   var touch = null;
+  function inModal(el) { return within(el, function (n) { return n.className && /\bmodal\b/.test(n.className); }); }
+  function inScroll(el) { return within(el, function (n) { return n.className && /\bscroll\b/.test(n.className); }); }
   document.addEventListener('touchstart', function (e) {
-    if (e.touches.length !== 1 || e.target.tagName === 'INPUT') { touch = null; return; }
+    if (e.touches.length !== 1 || isField(e.target) || inModal(e.target)) { touch = null; return; }
     touch = { x: e.touches[0].clientX, y: e.touches[0].clientY, t: Date.now(), dir: null };
   }, false);
   document.addEventListener('touchmove', function (e) {
-    // No rubber-banding or page scrolling: this is a fixed panel.
-    if (e.target.tagName !== 'INPUT') e.preventDefault();
+    // A fixed panel: no rubber-banding, except inside fields and scroll areas.
+    if (!isField(e.target) && !inScroll(e.target)) e.preventDefault();
     if (!touch) return;
     var dx = e.touches[0].clientX - touch.x, dy = e.touches[0].clientY - touch.y;
     if (!touch.dir && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) touch.dir = Math.abs(dx) > Math.abs(dy) ? 'h' : 'v';
     if (touch.dir === 'h') {
+      e.preventDefault();
       var edge = (page === 0 && dx > 0) || (page === pages.length - 1 && dx < 0);
       touch.dx = dx;
       setOffset(-page * width + (edge ? dx / 3 : dx), false);
@@ -131,11 +196,28 @@
     else goTo(page);
   }, false);
   document.addEventListener('keydown', function (e) {   // handy when testing on a desktop
+    if (isField(document.activeElement)) return;
     if (e.keyCode === 39) goTo(page + 1);
     if (e.keyCode === 37) goTo(page - 1);
   }, false);
+  // iOS scrolls the whole page up for the keyboard; put it back afterwards.
+  document.addEventListener('focusout', function () {
+    setTimeout(function () { if (!isField(document.activeElement)) { window.scrollTo(0, 0); layoutPages(); } }, 50);
+  }, false);
 
-  // ------------------------------------------------------------------ clock & dim
+  // ================================================================== state
+  var S = { stats: null, media: null, weather: null, claude: null, procs: null, deck: null, notes: null, approvals: [] };
+  var mediaAt = 0, claudeAt = 0, approvalsAt = 0;
+  var settings = { notifyFinished: true };
+
+  function renderVisible() {
+    var id = pageId();
+    if (id === 'system') { renderSystem(); renderProcs(); }
+    if (id === 'claude') renderClaude();
+    if (id === 'desk') renderTimer();
+  }
+
+  // ================================================================== clock & dim
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   function tickClock() {
@@ -151,7 +233,7 @@
   }, false);
   if (store('padbox.dim') === 'on') $('dim').className = 'on';
 
-  // ------------------------------------------------------------------ charts
+  // ================================================================== charts
   function sizeCanvas(c) {
     var r = window.devicePixelRatio || 1, w = c.parentNode.clientWidth, h = c.parentNode.clientHeight;
     if (c.width !== Math.round(w * r) || c.height !== Math.round(h * r)) {
@@ -200,17 +282,7 @@
     }
   }
 
-  // ------------------------------------------------------------------ state
-  var S = { stats: null, media: null, weather: null, claude: null };
-  var mediaAt = 0;      // when the media state arrived (for the progress bar)
-  var claudeAt = 0;
-
-  function renderVisible() {
-    if (page === 1) renderSystem();
-    if (page === 2) renderClaude();
-  }
-
-  // ------------------------------------------------------------------ home: weather
+  // ================================================================== home: weather, sun, moon, air
   var WMO = {
     0: ['Clear', '☀️', '🌙'], 1: ['Mostly clear', '🌤', '🌙'], 2: ['Partly cloudy', '⛅', '☁️'], 3: ['Overcast', '☁️', '☁️'],
     45: ['Fog', '🌫', '🌫'], 48: ['Freezing fog', '🌫', '🌫'],
@@ -227,6 +299,24 @@
     var w = WMO[code] || ['—', '🌡', '🌡'];
     return { label: w[0], icon: day === false ? w[2] : w[1] };
   }
+  // Moon phase from the mean synodic month, counted from a known new moon (6 Jan 2000 18:14 UTC).
+  function moon(d) {
+    var syn = 29.530588853, ref = Date.UTC(2000, 0, 6, 18, 14) / 864e5;
+    var age = ((d.getTime() / 864e5 - ref) % syn + syn) % syn, f = age / syn;
+    var i = Math.round(f * 8) % 8;
+    return {
+      icon: ['🌑', '🌒', '🌓', '🌔', '🌕', '🌖', '🌗', '🌘'][i],
+      name: ['New moon', 'Waxing crescent', 'First quarter', 'Waxing gibbous', 'Full moon', 'Waning gibbous', 'Last quarter', 'Waning crescent'][i],
+      lit: Math.round((1 - Math.cos(2 * Math.PI * f)) / 2 * 100)
+    };
+  }
+  function aqi(v) {
+    if (v == null) return null;
+    var bands = [[50, 'Good', '#4ad295'], [100, 'Moderate', '#f3d34a'], [150, 'Unhealthy for some', '#f3a04a'],
+      [200, 'Unhealthy', '#ff6b6b'], [300, 'Very unhealthy', '#b48cff'], [1e9, 'Hazardous', '#c0557a']];
+    for (var i = 0; i < bands.length; i++) if (v <= bands[i][0]) return { label: bands[i][1], color: bands[i][2] };
+    return null;
+  }
   function renderWeather() {
     var w = S.weather, el = $('weather');
     if (!w) return;
@@ -237,7 +327,13 @@
     var c = w.current, now = wmo(c.code, c.isDay), deg = '°', wind = w.units === 'imperial' ? ' mph' : ' km/h';
     var html = '<div class="w-now"><div class="w-icon">' + now.icon + '</div><div class="w-temp">' + c.temp + deg + '</div>' +
       '<div class="w-desc"><b>' + esc(now.label) + '</b><br>' + esc(w.place) + '<br>Feels ' + c.feels + deg +
-      ' · ' + c.humidity + '% · ' + c.wind + wind + '</div></div><div class="w-days">';
+      ' · ' + c.humidity + '% · ' + c.wind + wind + '</div></div><div class="w-extra">';
+    if (w.sun && w.sun.rise) html += '<span>🌅 <b>' + esc(w.sun.rise) + '</b></span><span>🌇 <b>' + esc(w.sun.set) + '</b></span>';
+    var m = moon(new Date());
+    html += '<span>' + m.icon + ' ' + m.name + ' <b>' + m.lit + '%</b></span>';
+    var q = w.air && aqi(w.air.usAqi);
+    if (q) html += '<span>Air <b class="aqi" style="background:' + q.color + '">' + w.air.usAqi + '</b> ' + q.label + '</span>';
+    html += '</div><div class="w-days">';
     for (var i = 0; i < w.daily.length; i++) {
       var d = w.daily[i], p = d.date.split('-'), dt = new Date(+p[0], +p[1] - 1, +p[2]);
       html += '<div class="w-day"><div class="d">' + (i === 0 ? 'Today' : DAYS[dt.getDay()].slice(0, 3)) + '</div>' +
@@ -254,7 +350,7 @@
     });
   }, false);
 
-  // ------------------------------------------------------------------ home: media & volume
+  // ================================================================== home: media & volume
   var volDragUntil = 0, artKey = null, volTimer = null;
   var APPS = { spotify: 'Spotify', chrome: 'Chrome', msedge: 'Edge', firefox: 'Firefox', zunemusic: 'Media Player', vlc: 'VLC', foobar: 'foobar2000', music: 'Music' };
   function appName(id) {
@@ -319,7 +415,8 @@
     sendVolume();
   }, false);
 
-  // ------------------------------------------------------------------ home: mini meters
+  // ================================================================== home: mini meters
+  var STATUS = { working: 'Working', thinking: 'Thinking', waiting: 'Needs you', yourturn: 'Your turn', idle: 'Idle' };
   function meter(id, v) {
     $(id).style.width = (v == null ? 0 : Math.max(0, Math.min(100, v))) + '%';
     $(id).style.background = v >= 90 ? 'var(--red)' : v >= 70 ? 'var(--amber)' : '';
@@ -340,10 +437,238 @@
       ' · <b>' + tokens(c.today ? c.today.out : 0) + '</b> out today';
   }
 
-  // ------------------------------------------------------------------ system page
+  // ================================================================== deck
+  function layoutDeck() {
+    var tiles = $('deck').children, cols = window.innerHeight > window.innerWidth ? 3 : 4;
+    var rows = Math.max(1, Math.ceil(tiles.length / cols));
+    for (var i = 0; i < tiles.length; i++) tiles[i].style.height = 'calc(' + (100 / rows).toFixed(3) + '% - 14px)';
+  }
+  function renderDeck() {
+    var list = S.deck || [], html = '';
+    for (var i = 0; i < list.length; i++) {
+      var b = list[i];
+      html += '<button class="tile" data-i="' + i + '"' + (b.color ? ' style="background:' + esc(b.color) + '"' : '') + '>' +
+        '<span class="ti">' + esc(b.icon || '•') + '</span><span class="tl">' + esc(b.label) + '</span></button>';
+    }
+    $('deck').innerHTML = html || '<div class="cl-empty">No buttons yet. Add a "deck" list to config.json on the PC.</div>';
+    layoutDeck();
+  }
+  $('deck').addEventListener('click', function (e) {
+    var el = e.target;
+    while (el && el !== this && !(el.getAttribute && el.getAttribute('data-i'))) el = el.parentNode;
+    if (!el || el === this) return;
+    var tile = el, base = 'tile';
+    request('POST', '/api/deck/' + tile.getAttribute('data-i'), {}, function (status, data) {
+      var ok = status === 200 && data && data.ok;
+      tile.className = base + (ok ? ' ok' : ' err');
+      setTimeout(function () { tile.className = base; }, 600);
+      if (!ok) toast('Button failed', (data && data.error) || 'PC did not respond', 'error', false);
+    });
+  }, false);
+
+  // ================================================================== desk: timers
+  var POMO = { focus: 25, short: 5, long: 15, rounds: 4 };
+  var PRESETS = [1, 3, 5, 10, 15, 20, 30, 45, 60];
+  var T = (function () {
+    var saved = null;
+    try { saved = JSON.parse(store('padbox.timer')); } catch (e) { /* none */ }
+    return saved || { mode: 'pomodoro', running: false, endAt: 0, remaining: null, startedAt: 0, elapsed: 0, timerMs: 5 * 60000, phase: 'focus', round: 1 };
+  })();
+  function saveTimer() { store('padbox.timer', JSON.stringify(T)); }
+  function duration() {
+    if (T.mode === 'pomodoro') return POMO[T.phase] * 60000;
+    return T.timerMs;
+  }
+  function remaining() {
+    if (T.running) return T.endAt - Date.now();
+    return T.remaining == null ? duration() : T.remaining;
+  }
+  function elapsed() { return T.running ? Date.now() - T.startedAt : T.elapsed; }
+  function phaseLabel() {
+    return T.phase === 'focus' ? 'Focus · round ' + T.round + ' of ' + POMO.rounds : T.phase === 'short' ? 'Short break' : 'Long break';
+  }
+  function timerStart() {
+    if (T.mode === 'stopwatch') T.startedAt = Date.now() - T.elapsed;
+    else T.endAt = Date.now() + remaining();
+    T.running = true;
+    saveTimer(); renderTimer();
+  }
+  function timerPause() {
+    if (T.mode === 'stopwatch') T.elapsed = Date.now() - T.startedAt;
+    else T.remaining = Math.max(0, T.endAt - Date.now());
+    T.running = false;
+    saveTimer(); renderTimer();
+  }
+  function timerReset(full) {
+    T.running = false; T.remaining = null; T.elapsed = 0;
+    if (full && T.mode === 'pomodoro') { T.phase = 'focus'; T.round = 1; }
+    saveTimer(); renderTimer();
+  }
+  function nextPhase() {
+    if (T.phase === 'focus') T.phase = T.round % POMO.rounds === 0 ? 'long' : 'short';
+    else { if (T.phase === 'long') T.round = 0; T.phase = 'focus'; T.round++; }
+    T.running = false; T.remaining = null;
+  }
+  function timerDone() {
+    var title;
+    if (T.mode === 'pomodoro') {
+      title = T.phase === 'focus' ? 'Focus done — take a break' : 'Break over — back to focus';
+      nextPhase();
+    } else {
+      title = "Time's up";
+      T.running = false; T.remaining = null;
+    }
+    saveTimer(); renderTimer();
+    showAlarm(T.mode === 'pomodoro' ? '🍅' : '⏰', title);
+  }
+  function tickTimer() {
+    if (T.running && T.mode !== 'stopwatch' && remaining() <= 0) { timerDone(); return; }
+    if (pageId() === 'desk') renderTimer();
+    var badge = '';
+    if (T.mode === 'stopwatch' && (T.running || T.elapsed)) badge = '⏱ ' + mmss(elapsed());
+    else if (T.mode !== 'stopwatch' && (T.running || T.remaining != null)) {
+      badge = (T.mode === 'pomodoro' ? '🍅 ' + (T.phase === 'focus' ? 'Focus' : 'Break') : '⏳ Timer') + ' ' + mmss(remaining() + 999) + (T.running ? '' : ' (paused)');
+    }
+    text($('clock-timer'), badge);
+  }
+  function renderTimer() {
+    var tabs = $('timer-tabs').children;
+    for (var i = 0; i < tabs.length; i++) tabs[i].className = tabs[i].getAttribute('data-mode') === T.mode ? 'on' : '';
+    var running = T.running;
+    if (T.mode === 'stopwatch') {
+      var e = elapsed();
+      text($('t-display'), mmss(e) + (e < 3600000 ? '.' + Math.floor((e % 1000) / 100) : ''));
+      text($('t-label'), running ? 'Running' : T.elapsed ? 'Paused' : 'Stopwatch');
+      $('t-bar').style.width = '0';
+    } else {
+      var r = Math.max(0, remaining()), total = duration();
+      text($('t-display'), mmss(r + 999));
+      text($('t-label'), T.mode === 'pomodoro' ? phaseLabel() : (running ? 'Running' : T.remaining != null ? 'Paused' : 'Timer'));
+      $('t-bar').style.width = (100 - r / total * 100).toFixed(1) + '%';
+    }
+    text($('t-start'), running ? 'Pause' : (T.remaining != null || T.elapsed ? 'Resume' : 'Start'));
+    $('t-extra').style.visibility = T.mode === 'stopwatch' ? 'hidden' : 'visible';
+    text($('t-extra'), T.mode === 'pomodoro' ? 'Skip' : '+1 min');
+    var presets = '';
+    if (T.mode === 'timer') {
+      for (var p = 0; p < PRESETS.length; p++) {
+        presets += '<button data-min="' + PRESETS[p] + '"' + (T.timerMs === PRESETS[p] * 60000 ? ' class="on"' : '') + '>' + PRESETS[p] + 'm</button>';
+      }
+    } else if (T.mode === 'pomodoro') {
+      presets = '<div class="muted small">' + POMO.focus + ' min focus · ' + POMO.short + ' min break · ' + POMO.long + ' min after ' + POMO.rounds + ' rounds</div>';
+    }
+    if ($('t-presets').getAttribute('data-k') !== T.mode + T.timerMs) {
+      $('t-presets').innerHTML = presets;
+      $('t-presets').setAttribute('data-k', T.mode + T.timerMs);
+    }
+  }
+  $('timer-tabs').addEventListener('click', function (e) {
+    var m = e.target.getAttribute && e.target.getAttribute('data-mode');
+    if (!m || m === T.mode) return;
+    if (T.running && !window.confirm('Stop the running ' + T.mode + '?')) return;
+    T.mode = m;
+    timerReset(true);
+  }, false);
+  $('t-presets').addEventListener('click', function (e) {
+    var min = e.target.getAttribute && e.target.getAttribute('data-min');
+    if (!min) return;
+    T.timerMs = Number(min) * 60000;
+    timerReset(false);
+  }, false);
+  $('t-start').addEventListener('click', function () { if (T.running) timerPause(); else timerStart(); }, false);
+  $('t-reset').addEventListener('click', function () { timerReset(true); }, false);
+  $('t-extra').addEventListener('click', function () {
+    if (T.mode === 'pomodoro') { nextPhase(); saveTimer(); renderTimer(); return; }
+    if (T.running) T.endAt += 60000; else T.remaining = remaining() + 60000;
+    saveTimer(); renderTimer();
+  }, false);
+
+  var alarmTimer = null;
+  function showAlarm(icon, title) {
+    text($('alarm-icon'), icon);
+    text($('alarm-title'), title);
+    $('alarm').className = 'modal alarm';
+    var n = 0;
+    clearInterval(alarmTimer);
+    beep([988, 1319, 988, 1319], 0.18);
+    alarmTimer = setInterval(function () {
+      if (++n > 20) { stopAlarm(); return; }
+      beep([988, 1319, 988, 1319], 0.18);
+    }, 1800);
+  }
+  function stopAlarm() { clearInterval(alarmTimer); $('alarm').className = 'modal alarm hidden'; }
+  $('alarm').addEventListener('click', stopAlarm, false);
+
+  // ================================================================== desk: notes & checklist
+  var notesTimer = null, notesSent = null, items = [];
+  $('notes').addEventListener('input', function () {
+    text($('notes-status'), 'Saving…');
+    clearTimeout(notesTimer);
+    notesTimer = setTimeout(function () {
+      notesSent = $('notes').value;
+      request('POST', '/api/notes', { text: notesSent }, function (status) {
+        text($('notes-status'), status === 200 ? 'Saved on PC' : 'Not saved — PC offline?');
+      });
+    }, 700);
+  }, false);
+  function renderNotes() {
+    var n = S.notes;
+    if (!n) return;
+    var ta = $('notes');
+    // Never overwrite what's being typed; otherwise follow edits from other screens.
+    if (document.activeElement !== ta && !notesTimer && ta.value !== n.text) ta.value = n.text;
+    if (document.activeElement !== ta && notesTimer && n.text === notesSent) notesTimer = null;
+    items = (n.checklist || []).slice();
+    renderChecklist();
+  }
+  function renderChecklist() {
+    var html = '';
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      html += '<div class="ck-item' + (it.done ? ' done' : '') + '" data-id="' + esc(it.id) + '">' +
+        '<div class="ck-box">' + (it.done ? '✓' : '') + '</div><div class="ck-text">' + esc(it.text) + '</div>' +
+        '<button class="ck-del" data-del="1" aria-label="Delete">×</button></div>';
+    }
+    $('ck-list').innerHTML = html || '<div class="muted small" style="padding:10px 2px">Nothing on the list.</div>';
+  }
+  function saveChecklist() {
+    renderChecklist();
+    request('POST', '/api/checklist', { items: items }, function (status) {
+      if (status !== 200) toast('Checklist not saved', 'Is the PC reachable?', 'error', false);
+    });
+  }
+  $('ck-form').addEventListener('submit', function (e) {
+    e.preventDefault();
+    var v = $('ck-input').value.replace(/^\s+|\s+$/g, '');
+    if (!v) return;
+    items.push({ id: randId(), text: v, done: false });
+    $('ck-input').value = '';
+    saveChecklist();
+  }, false);
+  $('ck-list').addEventListener('click', function (e) {
+    var el = e.target, del = el.getAttribute && el.getAttribute('data-del');
+    while (el && el !== this && !(el.getAttribute && el.getAttribute('data-id'))) el = el.parentNode;
+    if (!el || el === this) return;
+    var id = el.getAttribute('data-id');
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].id !== id) continue;
+      if (del) items.splice(i, 1); else items[i].done = !items[i].done;
+      break;
+    }
+    saveChecklist();
+  }, false);
+  $('cl-clear').addEventListener('click', function () {
+    var keep = [];
+    for (var i = 0; i < items.length; i++) if (!items[i].done) keep.push(items[i]);
+    if (keep.length === items.length) return;
+    items = keep;
+    saveChecklist();
+  }, false);
+
+  // ================================================================== system page
   function renderSystem() {
     var s = S.stats;
-    if (!s || page !== 1) return;
+    if (!s || pageId() !== 'system') return;
     text($('sys-host'), s.host);
     text($('sys-os'), s.os);
     var up = s.uptime;
@@ -376,7 +701,7 @@
     chart($('c-net'), [{ data: s.history.rx, color: '#4ad295' }, { data: s.history.tx, color: '#b48cff' }]);
 
     var html = '';
-    for (var d = 0; d < s.disks.length && d < 4; d++) {
+    for (var d = 0; d < s.disks.length && d < 3; d++) {
       var k = s.disks[d], col = k.pct >= 90 ? 'var(--red)' : k.pct >= 75 ? 'var(--amber)' : 'var(--accent)';
       html += '<div class="disk"><div class="dh">' + esc(k.mount) + ' <span>' + bytes(k.size - k.used) + ' free</span></div>' +
         '<div class="m-track"><div class="m-fill" style="width:' + k.pct + '%;background:' + col + '"></div></div></div>';
@@ -384,11 +709,58 @@
     $('disks').innerHTML = html || '<div class="muted">Reading disks…</div>';
   }
 
-  // ------------------------------------------------------------------ claude page
-  var STATUS = { working: 'Working', thinking: 'Thinking', waiting: 'Needs you', yourturn: 'Your turn', idle: 'Idle' };
+  // ---- top processes (sampled on the PC only while this page is open)
+  var procsWatch = null;
+  function watchProcs() {
+    request('POST', '/api/procs/watch', {}, null);
+    clearInterval(procsWatch);
+    procsWatch = setInterval(function () {
+      if (pageId() === 'system') request('POST', '/api/procs/watch', {}, null);
+      else clearInterval(procsWatch);
+    }, 10000);
+  }
+  function renderProcs() {
+    var p = S.procs, el = $('procs');
+    if (!p || pageId() !== 'system') return;
+    if (!p.available) { el.innerHTML = '<div class="muted">Process list needs Windows.</div>'; return; }
+    if (!p.list || !p.list.length) return;
+    var html = '';
+    for (var i = 0; i < p.list.length; i++) {
+      var r = p.list[i];
+      html += '<div class="pr-row' + (r.protected ? ' locked' : '') + (r.cpu >= 25 ? ' hot' : '') + '" data-name="' + esc(r.name) + '" data-n="' + r.count + '"' +
+        (r.protected ? ' data-locked="1"' : '') + '><div class="pr-name">' + (r.protected ? '🔒 ' : '') + esc(r.name) +
+        (r.count > 1 ? '<i>×' + r.count + '</i>' : '') + '</div><div class="pr-cpu">' + r.cpu.toFixed(r.cpu < 10 ? 1 : 0) + '%</div>' +
+        '<div class="pr-mem">' + bytes(r.mem) + '</div></div>';
+    }
+    el.innerHTML = html;
+  }
+  $('procs').addEventListener('click', function (e) {
+    var el = e.target;
+    while (el && el !== this && !(el.getAttribute && el.getAttribute('data-name'))) el = el.parentNode;
+    if (!el || el === this) return;
+    var name = el.getAttribute('data-name'), n = el.getAttribute('data-n');
+    if (el.getAttribute('data-locked')) { toast(name, 'Part of Windows: PadBox will not end it.', 'warning', false); return; }
+    if (!window.confirm('End ' + name + (n > 1 ? ' (all ' + n + ' processes)' : '') + '?\nUnsaved work in it will be lost.')) return;
+    request('POST', '/api/procs/end', { name: name }, function (status, data) {
+      if (data && data.ok) toast('Ended ' + name, data.ended + ' process' + (data.ended > 1 ? 'es' : '') + (data.failed ? ', ' + data.failed + ' refused' : ''), 'success', false);
+      else toast('Could not end ' + name, (data && data.error) || 'PC did not respond', 'error', false);
+    });
+  }, false);
+
+  // ================================================================== claude page
+  var lastStatus = {};
+  function claudeNotifications(c) {
+    for (var i = 0; i < c.sessions.length; i++) {
+      var s = c.sessions[i], before = lastStatus[s.id];
+      if (settings.notifyFinished && s.status === 'yourturn' && (before === 'working' || before === 'thinking' || before === 'waiting')) {
+        toast('Claude finished', s.title, 'success', true);
+      }
+      lastStatus[s.id] = s.status;
+    }
+  }
   function renderClaude() {
     var c = S.claude;
-    if (!c || page !== 2) return;
+    if (!c || pageId() !== 'claude') return;
     var list = $('cl-list');
     if (!c.available) {
       list.innerHTML = '<div class="cl-empty">No Claude Code data found on this PC.<br>Sessions appear here once you use Claude Code.</div>';
@@ -420,19 +792,74 @@
     list.innerHTML = html;
   }
 
-  // ------------------------------------------------------------------ data in
+  // ================================================================== permission prompts
+  var answered = {}, shownPrompt = null;
+  function pendingPrompts() {
+    var out = [];
+    for (var i = 0; i < S.approvals.length; i++) if (!answered[S.approvals[i].id]) out.push(S.approvals[i]);
+    return out;
+  }
+  function renderPrompt() {
+    var list = pendingPrompts(), box = $('prompt');
+    if (!list.length) { box.className = 'modal hidden'; shownPrompt = null; return; }
+    var a = list[0];
+    if (shownPrompt !== a.id) {
+      shownPrompt = a.id;
+      text($('pr-project'), a.project);
+      text($('pr-title'), a.title);
+      text($('pr-desc'), a.description || '');
+      text($('pr-detail'), a.detail || '');
+      box.className = 'modal';
+      beep([660, 880, 1100], 0.16);
+    }
+    text($('pr-more'), list.length > 1 ? '+' + (list.length - 1) + ' more' : '');
+    tickPrompt();
+  }
+  function tickPrompt() {
+    var list = pendingPrompts();
+    if (!list.length) return;
+    var a = list[0], left = a.remainingMs - (Date.now() - approvalsAt);
+    if (left <= 0) { answered[a.id] = true; renderPrompt(); return; }
+    $('pr-timebar').style.width = Math.max(0, left / a.timeoutMs * 100).toFixed(1) + '%';
+  }
+  function answer(decision) {
+    var list = pendingPrompts();
+    if (!list.length) return;
+    var id = list[0].id;
+    answered[id] = true;
+    renderPrompt();
+    request('POST', '/api/approvals/' + id, { decision: decision }, function (status, data) {
+      if (!(data && data.ok)) toast('Too late', 'Claude Code is asking in the terminal instead.', 'warning', false);
+    });
+  }
+  $('pr-allow').addEventListener('click', function () { answer('allow'); }, false);
+  $('pr-deny').addEventListener('click', function () { answer('deny'); }, false);
+
+  // ================================================================== data in
   var build = null;
   function apply(kind, data) {
     if (kind === 'hello') {
       if (build && data.build !== build) { window.location.reload(); return; }
       build = data.build;
+      settings.notifyFinished = data.notifyFinished !== false;
       return;
     }
+    if (kind === 'notify') { toast(data.title, data.text, data.level, data.sound); return; }
+    if (kind === 'goto') { var i = PAGE_IDS.indexOf(data.page); if (i >= 0) goTo(i); return; }
     S[kind] = data;
     if (kind === 'media') { mediaAt = Date.now(); renderMedia(); }
     if (kind === 'weather') renderWeather();
     if (kind === 'stats') { renderMini(); renderSystem(); }
-    if (kind === 'claude') { claudeAt = Date.now(); renderMini(); renderClaude(); }
+    if (kind === 'claude') { claudeAt = Date.now(); claudeNotifications(data); renderMini(); renderClaude(); }
+    if (kind === 'procs') renderProcs();
+    if (kind === 'deck') renderDeck();
+    if (kind === 'notes') renderNotes();
+    if (kind === 'approvals') { approvalsAt = Date.now(); renderPrompt(); }
+  }
+  var KINDS = ['stats', 'media', 'weather', 'claude', 'procs', 'deck', 'notes', 'approvals'];
+  function applySnapshot(data) {
+    apply('hello', data.hello);
+    for (var i = 0; i < KINDS.length; i++) if (data[KINDS[i]]) apply(KINDS[i], data[KINDS[i]]);
   }
 
   var conn = $('conn');
@@ -454,7 +881,7 @@
     if (es) { es.close(); es = null; }
     if (!window.EventSource || failures > 4) { poll(); return; }
     es = new EventSource(api('/api/stream'));
-    var kinds = ['hello', 'stats', 'media', 'weather', 'claude'];
+    var kinds = ['hello', 'notify', 'goto'].concat(KINDS);
     for (var i = 0; i < kinds.length; i++) es.addEventListener(kinds[i], onEvent(kinds[i]), false);
     es.onerror = function () {
       failures++;
@@ -462,7 +889,7 @@
       if (failures > 4) { es.close(); es = null; poll(); }
     };
   }
-  // Fallback for networks/proxies that break event streams.
+  // Fallback for networks/proxies that break event streams (toasts and page switches need the stream).
   function poll() {
     clearTimeout(pollTimer);
     request('GET', '/api/state', null, function (status, data) {
@@ -470,9 +897,7 @@
       if (status === 200 && data) {
         lastData = Date.now();
         setConn(true, '');
-        apply('hello', data.hello);
-        var kinds = ['stats', 'media', 'weather', 'claude'];
-        for (var i = 0; i < kinds.length; i++) if (data[kinds[i]]) apply(kinds[i], data[kinds[i]]);
+        applySnapshot(data);
       } else setConn(false);
       if (!es) pollTimer = setTimeout(poll, 2000);
     });
@@ -486,13 +911,15 @@
     if (!document.hidden && Date.now() - lastData > 5000) { failures = 0; openStream(); }
   }, false);
 
-  // ------------------------------------------------------------------ start
+  // ================================================================== start
   layoutPages();
   goTo(page);
+  renderTimer();
   window.addEventListener('resize', function () { layoutPages(); renderVisible(); }, false);
   window.addEventListener('orientationchange', function () { setTimeout(function () { layoutPages(); renderVisible(); }, 300); }, false);
   tickClock();
-  setInterval(function () { tickClock(); tickProgress(); }, 1000);
+  setInterval(function () { tickClock(); tickProgress(); tickPrompt(); }, 1000);
+  setInterval(tickTimer, 250);
   setInterval(renderClaude, 30000);   // keep the "x minutes ago" labels fresh
 
   if (!TOKEN) {
@@ -502,11 +929,7 @@
   // One plain request first: it tells a missing pairing (401) apart from a network problem.
   request('GET', '/api/state', null, function (status, data) {
     if (status === 401) { $('pair').className = 'overlay'; return; }
-    if (status === 200 && data) {
-      apply('hello', data.hello);
-      var kinds = ['stats', 'media', 'weather', 'claude'];
-      for (var i = 0; i < kinds.length; i++) if (data[kinds[i]]) apply(kinds[i], data[kinds[i]]);
-    }
+    if (status === 200 && data) applySnapshot(data);
     openStream();
   });
 })();
