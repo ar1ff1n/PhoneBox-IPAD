@@ -159,9 +159,11 @@
     if (pageId() === 'system') watchProcs();
     renderVisible();
   }
+  var PAGE_NAMES = ['Home', 'Deck', 'Desk', 'System', 'Claude'];
   for (var di = 0; di < pages.length; di++) {
     (function (i) {
       var s = document.createElement('span');
+      s.textContent = PAGE_NAMES[i];
       s.addEventListener('click', function () { goTo(i); });
       dotsEl.appendChild(s);
     })(di);
@@ -220,12 +222,33 @@
   // ================================================================== clock & dim
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  // 60-tick seconds ruler under the clock: built once, then one class flip per tick.
+  var ticks = [];
+  (function () {
+    var box = $('ticks'), html = '';
+    for (var i = 0; i < 60; i++) html += '<i' + (i % 5 === 0 ? ' class="q"' : '') + '></i>';
+    box.innerHTML = html;
+    ticks = box.children;
+  })();
+  var lastSec = -1;
   function tickClock() {
-    var d = new Date();
-    text($('hhmm'), pad(d.getHours()) + ':' + pad(d.getMinutes()));
-    text($('ss'), pad(d.getSeconds()));
-    text($('date'), DAYS[d.getDay()] + ', ' + d.getDate() + ' ' + MONTHS[d.getMonth()]);
+    var d = new Date(), s = d.getSeconds();
+    text($('hh'), pad(d.getHours()));
+    text($('mm'), pad(d.getMinutes()));
+    text($('ss'), pad(s));
+    $('colon').className = s % 2 ? 'colon off' : 'colon';
+    if (s !== lastSec) {
+      // Light every tick up to now; reset at the top of the minute.
+      for (var i = 0; i < 60; i++) {
+        var want = (i % 5 === 0 ? 'q' : '') + (i <= s ? ' on' : '');
+        if (ticks[i].className !== want) ticks[i].className = want;
+      }
+      lastSec = s;
+    }
+    var date = '<b>' + DAYS[d.getDay()].slice(0, 3) + '</b>' + d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + d.getFullYear();
+    if (date !== lastDate) { $('date').innerHTML = date; lastDate = date; }
   }
+  var lastDate = '';
   $('clock').addEventListener('click', function () {
     var dim = $('dim');
     dim.className = dim.className === 'on' ? '' : 'on';
@@ -254,7 +277,7 @@
       for (i = 0; i < series.length; i++) for (j = 0; j < series[i].data.length; j++) top = Math.max(top, series[i].data[j] || 0);
       top *= 1.15;
     }
-    ctx.strokeStyle = '#232938';
+    ctx.strokeStyle = '#25241f';
     ctx.lineWidth = 1;
     for (i = 1; i < 4; i++) {
       ctx.beginPath(); ctx.moveTo(0, Math.round(h * i / 4) + 0.5); ctx.lineTo(w, Math.round(h * i / 4) + 0.5); ctx.stroke();
@@ -321,11 +344,11 @@
     var w = S.weather, el = $('weather');
     if (!w) return;
     if (!w.configured) {
-      el.innerHTML = '<div class="w-setup"><b>Weather</b><br>' + (w.error ? esc(w.error) + '<br>' : '') + 'Tap here to set your city</div>';
+      el.innerHTML = '<div class="w-setup"><b>No city set</b>' + (w.error ? esc(w.error) + '<br>' : '') + '<em>Tap here</em> to choose one</div>';
       return;
     }
     var c = w.current, now = wmo(c.code, c.isDay), deg = '°', wind = w.units === 'imperial' ? ' mph' : ' km/h';
-    var html = '<div class="w-now"><div class="w-icon">' + now.icon + '</div><div class="w-temp">' + c.temp + deg + '</div>' +
+    var html = '<div class="w-now"><div class="w-icon">' + now.icon + '</div><div class="w-temp">' + c.temp + '<sup>' + deg + '</sup></div>' +
       '<div class="w-desc"><b>' + esc(now.label) + '</b><br>' + esc(w.place) + '<br>Feels ' + c.feels + deg +
       ' · ' + c.humidity + '% · ' + c.wind + wind + '</div></div><div class="w-extra">';
     if (w.sun && w.sun.rise) html += '<span>🌅 <b>' + esc(w.sun.rise) + '</b></span><span>🌇 <b>' + esc(w.sun.set) + '</b></span>';
@@ -341,7 +364,7 @@
     }
     el.innerHTML = html + '</div>';
   }
-  $('weather').addEventListener('click', function () {
+  $('weather-card').addEventListener('click', function () {
     var city = window.prompt('City for the weather (e.g. "Kuala Lumpur"):', (S.weather && S.weather.place) || '');
     if (city === null) return;
     $('weather').innerHTML = '<div class="muted">Looking up ' + esc(city) + '…</div>';
@@ -417,9 +440,21 @@
 
   // ================================================================== home: mini meters
   var STATUS = { working: 'Working', thinking: 'Thinking', waiting: 'Needs you', yourturn: 'Your turn', idle: 'Idle' };
+  // Segmented LED meter: 24 cells, the top three turn red when lit.
+  var SEGS = 24;
   function meter(id, v) {
-    $(id).style.width = (v == null ? 0 : Math.max(0, Math.min(100, v))) + '%';
-    $(id).style.background = v >= 90 ? 'var(--red)' : v >= 70 ? 'var(--amber)' : '';
+    var el = $(id);
+    if (el.children.length !== SEGS) {
+      var html = '';
+      for (var i = 0; i < SEGS; i++) html += '<i></i>';
+      el.innerHTML = html;
+    }
+    var lit = v == null ? 0 : Math.round(Math.max(0, Math.min(100, v)) / 100 * SEGS);
+    if (v > 0 && lit === 0) lit = 1;
+    for (var j = 0; j < SEGS; j++) {
+      var want = j < lit ? (j >= SEGS - 3 ? 'on hot' : 'on') : '';
+      if (el.children[j].className !== want) el.children[j].className = want;
+    }
     text($(id + '-v'), pct(v));
   }
   function renderMini() {
@@ -448,6 +483,7 @@
     for (var i = 0; i < list.length; i++) {
       var b = list[i];
       html += '<button class="tile" data-i="' + i + '"' + (b.color ? ' style="background:' + esc(b.color) + '"' : '') + '>' +
+        '<span class="tn">' + pad(i + 1) + '</span><span class="led"></span>' +
         '<span class="ti">' + esc(b.icon || '•') + '</span><span class="tl">' + esc(b.label) + '</span></button>';
     }
     $('deck').innerHTML = html || '<div class="cl-empty">No buttons yet. Add a "deck" list to config.json on the PC.</div>';
@@ -461,7 +497,7 @@
     request('POST', '/api/deck/' + tile.getAttribute('data-i'), {}, function (status, data) {
       var ok = status === 200 && data && data.ok;
       tile.className = base + (ok ? ' ok' : ' err');
-      setTimeout(function () { tile.className = base; }, 600);
+      setTimeout(function () { tile.className = base; }, 900);
       if (!ok) toast('Button failed', (data && data.error) || 'PC did not respond', 'error', false);
     });
   }, false);
@@ -629,7 +665,7 @@
         '<div class="ck-box">' + (it.done ? '✓' : '') + '</div><div class="ck-text">' + esc(it.text) + '</div>' +
         '<button class="ck-del" data-del="1" aria-label="Delete">×</button></div>';
     }
-    $('ck-list').innerHTML = html || '<div class="muted small" style="padding:10px 2px">Nothing on the list.</div>';
+    $('ck-list').innerHTML = html || '<div class="ck-empty">Nothing on the list.</div>';
   }
   function saveChecklist() {
     renderChecklist();
@@ -676,14 +712,14 @@
 
     text($('cpu-v'), pct(s.cpu.load));
     text($('cpu-name'), s.cpuName + (s.cpu.temp ? ' · ' + Math.round(s.cpu.temp) + '°C' : ''));
-    chart($('c-cpu'), [{ data: s.history.cpu, color: '#6aa8ff' }], 100);
+    chart($('c-cpu'), [{ data: s.history.cpu, color: '#ff6a2b' }], 100);
     var cores = '';
     for (var i = 0; i < s.cpu.cores.length; i++) cores += '<i style="height:' + Math.max(2, s.cpu.cores[i]) + '%"></i>';
     $('cores').innerHTML = cores;
 
     text($('ram-v'), pct(s.ram.pct));
     text($('ram-detail'), bytes(s.ram.used) + ' of ' + bytes(s.ram.total));
-    chart($('c-ram'), [{ data: s.history.ram, color: '#b48cff' }], 100);
+    chart($('c-ram'), [{ data: s.history.ram, color: '#d9cbb0' }], 100);
 
     if (s.gpu) {
       text($('gpu-v'), pct(s.gpu.load));
@@ -694,11 +730,11 @@
       text($('gpu-v'), '--');
       text($('gpu-detail'), 'No GPU load data (NVIDIA cards report it via nvidia-smi)');
     }
-    chart($('c-gpu'), [{ data: s.history.gpu, color: '#4ad295' }], 100);
+    chart($('c-gpu'), [{ data: s.history.gpu, color: '#7fd49b' }], 100);
 
     text($('rx-v'), '↓ ' + bytes(s.net.rx, true));
     text($('tx-v'), '↑ ' + bytes(s.net.tx, true));
-    chart($('c-net'), [{ data: s.history.rx, color: '#4ad295' }, { data: s.history.tx, color: '#b48cff' }]);
+    chart($('c-net'), [{ data: s.history.rx, color: '#7fd49b' }, { data: s.history.tx, color: '#8fb8ff' }]);
 
     var html = '';
     for (var d = 0; d < s.disks.length && d < 3; d++) {
@@ -706,7 +742,7 @@
       html += '<div class="disk"><div class="dh">' + esc(k.mount) + ' <span>' + bytes(k.size - k.used) + ' free</span></div>' +
         '<div class="m-track"><div class="m-fill" style="width:' + k.pct + '%;background:' + col + '"></div></div></div>';
     }
-    $('disks').innerHTML = html || '<div class="muted">Reading disks…</div>';
+    $('disks').innerHTML = '<div class="mod"><span class="mod-n">12</span>Storage</div><div class="disk-row">' + (html || '<div class="muted">Reading disks…</div>') + '</div>';
   }
 
   // ---- top processes (sampled on the PC only while this page is open)

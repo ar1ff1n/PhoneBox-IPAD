@@ -20,22 +20,25 @@
     <section class="page" id="p-home">
       <div class="col col-a">
         <div class="card clock" id="clock">
-          <div class="time"><span id="hhmm">--:--</span><span id="ss" class="sec"></span></div>
-          <div class="date" id="date"></div>
-          <div class="clock-timer" id="clock-timer"></div>
+          <div class="mod"><span class="mod-n">01</span>Time<span class="mod-r">tap to dim</span></div>
+          <div class="time"><span id="hh">--</span><span class="colon" id="colon">:</span><span id="mm">--</span><span id="ss" class="sec"></span></div>
+          <div class="ticks" id="ticks"></div>
+          <div class="date-row"><div class="date" id="date"></div><div class="clock-timer" id="clock-timer"></div></div>
         </div>
-        <div class="card weather" id="weather">
-          <div class="muted">Loading weather…</div>
+        <div class="card weather" id="weather-card">
+          <div class="mod"><span class="mod-n">02</span>Weather<span class="mod-r">tap to change</span></div>
+          <div id="weather"><div class="muted">Loading weather…</div></div>
         </div>
       </div>
       <div class="col col-b">
         <div class="card media" id="media">
+          <div class="mod"><span class="mod-n">03</span>Now playing</div>
           <div class="np">
             <div class="art" id="art"><div class="art-ph">♪</div></div>
             <div class="np-text">
+              <div class="np-app" id="np-app"></div>
               <div class="np-title" id="np-title">Nothing playing</div>
               <div class="np-artist" id="np-artist"></div>
-              <div class="np-app" id="np-app"></div>
             </div>
           </div>
           <div class="progress"><div class="bar" id="np-bar"></div></div>
@@ -52,9 +55,10 @@
           </div>
         </div>
         <div class="card mini" id="mini">
-          <div class="meter"><div class="m-label">CPU</div><div class="m-track"><div class="m-fill" id="mini-cpu"></div></div><div class="m-val" id="mini-cpu-v">--</div></div>
-          <div class="meter"><div class="m-label">RAM</div><div class="m-track"><div class="m-fill" id="mini-ram"></div></div><div class="m-val" id="mini-ram-v">--</div></div>
-          <div class="meter"><div class="m-label">GPU</div><div class="m-track"><div class="m-fill" id="mini-gpu"></div></div><div class="m-val" id="mini-gpu-v">--</div></div>
+          <div class="mod"><span class="mod-n">04</span>System</div>
+          <div class="meter"><div class="m-label">CPU</div><div class="seg" id="mini-cpu"></div><div class="m-val" id="mini-cpu-v">--</div></div>
+          <div class="meter"><div class="m-label">RAM</div><div class="seg" id="mini-ram"></div><div class="m-val" id="mini-ram-v">--</div></div>
+          <div class="meter"><div class="m-label">GPU</div><div class="seg" id="mini-gpu"></div><div class="m-val" id="mini-gpu-v">--</div></div>
           <div class="mini-claude" id="mini-claude"></div>
         </div>
       </div>
@@ -68,6 +72,7 @@
     <!-- ============ Desk: timers, notes, checklist ============ -->
     <section class="page" id="p-desk">
       <div class="card timer" id="timer">
+        <div class="mod"><span class="mod-n">05</span>Timer</div>
         <div class="tabs" id="timer-tabs">
           <button data-mode="pomodoro">🍅 Pomodoro</button>
           <button data-mode="timer">⏳ Timer</button>
@@ -85,11 +90,11 @@
       </div>
       <div class="desk-side">
         <div class="card notes">
-          <div class="card-head"><span>Notes</span><span class="muted small" id="notes-status"></span></div>
+          <div class="mod"><span class="mod-n">06</span>Notes<span class="mod-r" id="notes-status"></span></div>
           <textarea id="notes" placeholder="Tap to write. Saved on your PC."></textarea>
         </div>
         <div class="card checklist">
-          <div class="card-head"><span>Checklist</span><button class="link" id="cl-clear">Clear done</button></div>
+          <div class="card-head"><div class="mod"><span class="mod-n">07</span>Checklist</div><button class="link" id="cl-clear">Clear done</button></div>
           <form class="ck-add" id="ck-form"><input id="ck-input" type="text" placeholder="Add an item" maxlength="200" autocomplete="off"><button class="pill-btn primary" type="submit">Add</button></form>
           <div class="ck-list scroll" id="ck-list"></div>
         </div>
@@ -105,30 +110,31 @@
       <div class="sys-grid">
         <div class="sys-main">
           <div class="card chart-card">
-            <div class="chart-head"><span>CPU</span><span class="big-val" id="cpu-v">--</span></div>
+            <div class="chart-head"><div class="mod"><span class="mod-n">08</span>CPU</div><span class="big-val" id="cpu-v">--</span></div>
             <div class="muted small" id="cpu-name"></div>
             <div class="cbox"><canvas id="c-cpu"></canvas></div>
             <div class="cores" id="cores"></div>
           </div>
           <div class="card chart-card">
-            <div class="chart-head"><span>Memory</span><span class="big-val" id="ram-v">--</span></div>
+            <div class="chart-head"><div class="mod"><span class="mod-n">09</span>Memory</div><span class="big-val" id="ram-v">--</span></div>
             <div class="muted small" id="ram-detail"></div>
             <div class="cbox"><canvas id="c-ram"></canvas></div>
           </div>
           <div class="card chart-card">
-            <div class="chart-head"><span>GPU</span><span class="big-val" id="gpu-v">--</span></div>
+            <div class="chart-head"><div class="mod"><span class="mod-n">10</span>GPU</div><span class="big-val" id="gpu-v">--</span></div>
             <div class="muted small" id="gpu-detail"></div>
             <div class="cbox"><canvas id="c-gpu"></canvas></div>
           </div>
           <div class="card chart-card">
-            <div class="chart-head"><span>Network</span><span class="net-val"><span class="rx" id="rx-v">↓ --</span> <span class="tx" id="tx-v">↑ --</span></span></div>
+            <div class="chart-head"><div class="mod"><span class="mod-n">11</span>Network</div><span class="net-val"><span class="rx" id="rx-v">↓ --</span> <span class="tx" id="tx-v">↑ --</span></span></div>
             <div class="muted small">Download / upload</div>
             <div class="cbox"><canvas id="c-net"></canvas></div>
           </div>
           <div class="card disks" id="disks"></div>
         </div>
         <div class="card procs">
-          <div class="card-head"><span>Top apps</span><span class="muted small">tap to end</span></div>
+          <div class="mod"><span class="mod-n">13</span>Top apps<span class="mod-r">tap to end</span></div>
+          <div class="pr-cols"><span>App</span><span>CPU</span><span>Memory</span></div>
           <div class="pr-list" id="procs"><div class="muted">Measuring…</div></div>
         </div>
       </div>
@@ -153,7 +159,7 @@
 
 <div id="prompt" class="modal hidden">
   <div class="modal-box">
-    <div class="pr-top"><span class="pr-badge">Claude Code needs permission</span><span class="muted" id="pr-more"></span></div>
+    <div class="pr-top"><span class="pr-badge">Claude Code · Permission</span><span class="muted" id="pr-more"></span></div>
     <div class="pr-project" id="pr-project"></div>
     <div class="pr-title" id="pr-title"></div>
     <div class="pr-desc" id="pr-desc"></div>
