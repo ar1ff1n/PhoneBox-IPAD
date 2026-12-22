@@ -1,6 +1,8 @@
-# PadBox media/volume helper. Long-lived: reads one command per line on stdin,
-# writes one JSON line per command on stdout. Started and owned by media.js.
-#   state | art | playpause | next | prev | setvol <0..1> | mute
+# PadBox helper. Long-lived: reads one command per line on stdin, writes one JSON
+# line per command on stdout. Started and owned by media.js. Everything PadBox
+# reads from Windows goes through here, so no extra PowerShell is ever started.
+#   state | art | playpause | next | prev | setvol <0..1> | mute | net | procs
+#   keys <vk,vk> | gpu | gpuname | disks | hotspot | eco <pid>
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -77,6 +79,66 @@ public static class PadSys {
             p.Dispose();
         }
         return sb.Append(']').ToString();
+    }
+
+    // GPU load like Task Manager's: the busiest engine (3D, video, copy...) of any adapter,
+    // summed over processes. Works for Intel, AMD and NVIDIA alike, from Windows' own
+    // counters (about 8 ms). Needs two reads, so the first returns -1.
+    static System.Collections.Generic.Dictionary<string, System.Diagnostics.CounterSample> gpuPrev;
+    public static double Gpu() {
+        var data = new System.Diagnostics.PerformanceCounterCategory("GPU Engine").ReadCategory();
+        var util = data["utilization percentage"];
+        var next = new System.Collections.Generic.Dictionary<string, System.Diagnostics.CounterSample>();
+        var perEngine = new System.Collections.Generic.Dictionary<string, double>();
+        foreach (System.Diagnostics.InstanceData d in util.Values) {
+            string name = d.InstanceName;
+            next[name] = d.Sample;
+            System.Diagnostics.CounterSample old;
+            if (gpuPrev == null || !gpuPrev.TryGetValue(name, out old)) continue;
+            int i = name.IndexOf("_luid_");
+            string key = i >= 0 ? name.Substring(i) : name;   // one adapter engine, all processes
+            double cur; perEngine.TryGetValue(key, out cur);
+            perEngine[key] = cur + System.Diagnostics.CounterSample.Calculate(old, d.Sample);
+        }
+        bool first = gpuPrev == null;
+        gpuPrev = next;
+        if (first) return -1;
+        double max = 0;
+        foreach (var v in perEngine.Values) if (v > max) max = v;
+        return Math.Min(100, max);
+    }
+
+    // Fixed drives over 1 GB: [["C:", size, free], ...]. Instant, unlike WMI.
+    public static string Disks() {
+        var sb = new System.Text.StringBuilder("[");
+        foreach (var d in System.IO.DriveInfo.GetDrives()) {
+            try {
+                if (d.DriveType != System.IO.DriveType.Fixed || !d.IsReady || d.TotalSize < 1000000000L) continue;
+                if (sb.Length > 1) sb.Append(',');
+                sb.Append("[\"").Append(d.Name.TrimEnd('\\')).Append("\",").Append(d.TotalSize).Append(',').Append(d.TotalFreeSpace).Append(']');
+            } catch { }
+        }
+        return sb.Append(']').ToString();
+    }
+
+    // Windows 11 "Efficiency mode" for a background process: below-normal priority plus
+    // EcoQoS, so Windows runs it on efficient cores at low clocks and never lets it
+    // compete with what you are doing.
+    [StructLayout(LayoutKind.Sequential)]
+    struct PowerThrottling { public uint Version, ControlMask, StateMask; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetProcessInformation(IntPtr h, int infoClass, ref PowerThrottling info, int size);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    public static bool Eco(int pid) {
+        try {
+            using (var p = System.Diagnostics.Process.GetProcessById(pid)) p.PriorityClass = System.Diagnostics.ProcessPriorityClass.BelowNormal;
+        } catch { }
+        IntPtr h = OpenProcess(0x0200, false, pid);   // PROCESS_SET_INFORMATION
+        if (h == IntPtr.Zero) return false;
+        var s = new PowerThrottling { Version = 1, ControlMask = 1, StateMask = 1 };   // EXECUTION_SPEED: on
+        bool ok = SetProcessInformation(h, 4, ref s, Marshal.SizeOf(typeof(PowerThrottling)));   // ProcessPowerThrottling
+        CloseHandle(h);
+        return ok;
     }
 }
 "@
@@ -185,6 +247,35 @@ function Get-Net {
     return @{ ok = $true; rx = $rx; tx = $tx; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
 }
 
+# Mobile hotspot status (same answer as hotspot.ps1 status, without starting a PowerShell).
+$script:hasHotspot = $false
+try {
+    $null = [Windows.Networking.Connectivity.NetworkInformation, Windows.Networking.Connectivity, ContentType = WindowsRuntime]
+    $null = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager, Windows.Networking.NetworkOperators, ContentType = WindowsRuntime]
+    $script:hasHotspot = $true
+} catch { }
+
+function Get-Hotspot {
+    if (-not $script:hasHotspot) { return @{ ok = $false; available = $false; error = 'Mobile hotspot needs Windows 10 or 11.' } }
+    $TM = [Windows.Networking.NetworkOperators.NetworkOperatorTetheringManager]
+    $NI = [Windows.Networking.Connectivity.NetworkInformation]
+    $profiles = @()
+    $inet = $NI::GetInternetConnectionProfile()
+    if ($inet) { $profiles += $inet }
+    $profiles += @($NI::GetConnectionProfiles())
+    foreach ($p in $profiles) {
+        if (-not $p) { continue }
+        try {
+            if ($TM::GetTetheringCapabilityFromConnectionProfile($p).ToString() -ne 'Enabled') { continue }
+            $m = $TM::CreateFromConnectionProfile($p)
+            $state = $m.TetheringOperationalState.ToString()
+            return @{ ok = $true; available = $true; state = $state; on = ($state -eq 'On'); ssid = $m.GetCurrentAccessPointConfiguration().Ssid
+                      clients = [int]$m.ClientCount; max = [int]$m.MaxClientCount; shared = $p.ProfileName; ip = '192.168.137.1' }
+        } catch { }
+    }
+    return @{ ok = $false; available = $false; error = 'This PC cannot run a hotspot right now. Connect it to Wi-Fi or Ethernet first, and check that Mobile hotspot is allowed in Settings.' }
+}
+
 [Console]::Out.WriteLine('{"ok":true,"ready":true}')
 [Console]::Out.Flush()
 
@@ -208,6 +299,14 @@ while ($true) {
                 [PadAudio]::Combo($vks)
                 $r = @{ ok = $true }
             }
+            'gpu'       { $r = @{ ok = $true; load = [Math]::Round([PadSys]::Gpu(), 1) } }
+            'gpuname'   {
+                $v = @(Get-CimInstance Win32_VideoController -Property Name, AdapterRAM | Sort-Object AdapterRAM -Descending)
+                $r = @{ ok = $true; name = $(if ($v.Count) { [string]$v[0].Name } else { '' }) }
+            }
+            'disks'     { $raw = '{"ok":true,"disks":' + [PadSys]::Disks() + '}' }
+            'hotspot'   { $r = Get-Hotspot }
+            'eco'       { $r = @{ ok = [PadSys]::Eco([int]$parts[1]) } }
             'art'       { $r = Get-Art }
             'playpause' { $r = Invoke-Media 'playpause' }
             'next'      { $r = Invoke-Media 'next' }

@@ -963,16 +963,30 @@
         setConn(true, '');
         applySnapshot(data);
       } else setConn(false);
-      if (!es) pollTimer = setTimeout(poll, 2000);
+      if (!es && !sleeping) pollTimer = setTimeout(poll, 2000);
     });
   }
 
   // Watchdog: iOS suspends pages in the background and sometimes leaves a dead stream.
   setInterval(function () {
-    if (es && Date.now() - lastData > 20000) { setConn(false); failures = 0; openStream(); }
+    if (es && !sleeping && Date.now() - lastData > 20000) { setConn(false); failures = 0; openStream(); }
   }, 5000);
+
+  // Out of sight for 30 s (PC window minimised or covered, iPad screen off): disconnect, so
+  // the PC stops sampling stats, media and sessions when nobody is looking. Coming back
+  // reconnects and the PC sends everything fresh.
+  var sleeping = false, sleepTimer = null;
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden && Date.now() - lastData > 5000) { failures = 0; openStream(); }
+    clearTimeout(sleepTimer);
+    if (document.hidden) {
+      sleepTimer = setTimeout(function () {
+        sleeping = true;
+        clearTimeout(pollTimer);
+        if (es) { es.close(); es = null; }
+      }, 30000);
+      return;
+    }
+    if (sleeping || Date.now() - lastData > 5000) { sleeping = false; failures = 0; openStream(); }
   }, false);
 
   // ================================================================== start

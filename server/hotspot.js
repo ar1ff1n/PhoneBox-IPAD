@@ -1,9 +1,11 @@
 'use strict';
 // Windows Mobile Hotspot, so the iPad can join this PC directly instead of going
-// through a router. Each call runs hotspot.ps1 once; the PC is always 192.168.137.1
-// on its own hotspot, which gives the iPad a fixed address to bookmark.
+// through a router. The PC is always 192.168.137.1 on its own hotspot, which gives
+// the iPad a fixed address to bookmark. Status checks go through the long-lived
+// helper (media.js); switching on or off, which is rare, runs hotspot.ps1 once.
 const { execFile } = require('child_process');
 const path = require('path');
+const media = require('./media');
 
 const SCRIPT = path.join(__dirname, 'hotspot.ps1');
 const supported = process.platform === 'win32';
@@ -43,7 +45,7 @@ function publish(r) {
 
 function refresh() {
   if (busy) return busy;
-  return run('status').then((r) => {
+  return media.helper('hotspot', 10000).then((r) => {
     if (busy) return r; // a switch started meanwhile; its result wins
     publish(r);
     if (r.ok && r.state === 'Off' && wanted) {

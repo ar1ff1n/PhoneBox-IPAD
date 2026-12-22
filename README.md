@@ -223,10 +223,11 @@ iPad sees; the arrow keys change pages. Editing anything in `public/` reloads co
 
 ```
 server/index.js      HTTP server, pairing, SSE stream, control endpoints, webhooks
-server/stats.js      CPU / RAM / GPU / network / disks
+server/stats.js      CPU / RAM / GPU / network / disks (Windows: through helper.ps1)
 server/procs.js      top processes and ending them
 server/media.js      talks to helper.ps1 (Now Playing, media keys, volume)
-server/helper.ps1    WinRT media session, Core Audio, key presses, process list (one long-lived PowerShell)
+server/helper.ps1    WinRT media session, Core Audio, key presses, processes, network, GPU, disks, hotspot
+                     status and Efficiency mode (one long-lived PowerShell)
 server/deck.js       shortcut deck
 server/notes.js      notes and checklist storage
 server/approvals.js  Claude Code permission prompts
@@ -243,8 +244,27 @@ scripts/             ES5 check, icon generator, Claude Code hook installer, shor
 Media, volume, key combos and the process list use Windows APIs (Windows 10 1809 or later). On macOS or Linux
 the agent still runs and serves stats, weather, the deck's `open`/`run` buttons, timers, notes and Claude Code
 sessions; the Windows-only parts say so on the panel.
-GPU load comes from `nvidia-smi` on NVIDIA cards; CPU temperature usually needs admin rights on Windows
-and is hidden when unavailable.
+On Windows, GPU load comes from Windows' own GPU counters, the same ones Task Manager uses, so it works for
+Intel, AMD and NVIDIA. Elsewhere it comes from `systeminformation` (NVIDIA cards through `nvidia-smi`).
+CPU temperature usually needs admin rights on Windows and is hidden when unavailable.
+
+### Light on the PC
+
+PadBox is built to stay out of the way:
+
+- **No PowerShell windows in the background.** Everything PadBox reads from Windows (media, volume, network,
+  GPU, disks, processes, hotspot status) goes through one long-lived helper. The agent starts a new process
+  only when you switch the hotspot on or off, plus a few one-off checks at start-up.
+- **Efficiency mode.** The agent and the helper run at below-normal priority with Windows' EcoQoS, like
+  Task Manager's "Efficiency mode", so they use the efficient cores and never compete with your work. Set the
+  environment variable `PADBOX_NO_ECO=1` to turn this off.
+- **Sampling only while someone is watching.** A panel that is out of sight for 30 seconds (the PC window
+  minimised or covered, the iPad's screen off) disconnects. With no panel connected the agent stops sampling
+  stats, media and sessions. Looking at the panel again reconnects it at once.
+- **Slower polling when idle.** Now Playing is checked every second while something plays and every 3 seconds
+  otherwise; GPU every 2 seconds; disks every 30 seconds; processes only while the System page is open.
+- **A lean app window.** The PC window runs Edge with extensions, sync, background updates and the spare
+  page process turned off, in its own profile.
 
 ## License
 

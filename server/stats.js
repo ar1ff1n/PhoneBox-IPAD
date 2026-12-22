@@ -1,7 +1,8 @@
 'use strict';
-// PC stats via systeminformation. Fast values (CPU, RAM, network) every second;
-// slow ones (GPU, disks, temperature) on longer intervals because on Windows
-// they spawn PowerShell / nvidia-smi under the hood.
+// PC stats. CPU and RAM come from Node itself; on Windows, network, GPU and disks
+// come from the long-lived PowerShell helper (media.js). systeminformation is only
+// used on other systems, or once, because on Windows each of its calls starts a
+// new PowerShell (about 1.3 s of CPU each).
 const si = require('systeminformation');
 const os = require('os');
 const { helper } = require('./media');
@@ -9,6 +10,7 @@ const { helper } = require('./media');
 const HISTORY = 60;
 const r1 = (n) => (typeof n === 'number' && isFinite(n) ? Math.round(n * 10) / 10 : null);
 
+const WIN = process.platform === 'win32';
 const info = { host: os.hostname(), cpuName: '', os: '', cores: os.cpus().length };
 const history = { cpu: [], ram: [], gpu: [], rx: [], tx: [] };
 let gpu = null;
@@ -18,6 +20,7 @@ let tempMisses = 0;
 let latest = null;
 let tick = 0;
 let gpuBusy = false;
+let gpuName = '';
 
 function push(arr, v) {
   arr.push(v);
@@ -25,6 +28,14 @@ function push(arr, v) {
 }
 
 async function init() {
+  if (WIN) {
+    // Free on Windows: no PowerShell needed.
+    info.cpuName = String((os.cpus()[0] || {}).model || '').replace(/\((R|TM)\)/g, '').replace(/ CPU| Processor/g, '').replace(/\s+/g, ' ').trim();
+    info.os = `${os.version()} ${os.release()}`.trim();
+    const g = await helper('gpuname', 20000);
+    if (g.ok && g.name) gpuName = g.name.replace(/^NVIDIA |^AMD |^Intel\(R\) /, '');
+    return;
+  }
   try {
     const c = await si.cpu();
     info.cpuName = `${c.manufacturer} ${c.brand}`.replace(/\s+/g, ' ').trim();
@@ -42,6 +53,13 @@ function pickGpu(controllers) {
 
 function refreshGpu() {
   if (gpuBusy) return;
+  if (WIN) {
+    gpuBusy = true;
+    helper('gpu').then((r) => {
+      if (r.ok && r.load >= 0) gpu = { name: gpuName || 'GPU', load: r1(r.load), temp: null, memUsed: null, memTotal: null };
+    }).then(() => { gpuBusy = false; });
+    return;
+  }
   gpuBusy = true;
   si.graphics()
     .then((g) => {
@@ -59,6 +77,13 @@ function refreshGpu() {
 }
 
 function refreshDisks() {
+  if (WIN) {
+    helper('disks').then((r) => {
+      if (!r.ok) return;
+      disks = r.disks.map((d) => ({ mount: d[0], size: d[1], used: d[1] - d[2], pct: r1(100 * (d[1] - d[2]) / d[1]) })).slice(0, 6);
+    });
+    return;
+  }
   si.fsSize().then((list) => {
     disks = list
       .filter((d) => d.size > 1e9)
@@ -123,7 +148,7 @@ async function sample() {
   const mem = { total };
   const ramPct = (ramUsed / total) * 100;
 
-  if (tick % 5 === 0) refreshGpu();
+  if (tick % 2 === 0) refreshGpu();
   if (tick % 30 === 0) refreshDisks();
   if (tick % 15 === 0) refreshTemp();
   tick++;

@@ -78,8 +78,12 @@ function Open-Window {
     $browser = Get-Browser
     if ($browser) {
         $profileDir = Join-Path $data 'app-window'
+        # Lean window: no extensions, sync, background updates or spare page process.
         Start-Process -FilePath $browser -ArgumentList @("--app=$url", "--user-data-dir=`"$profileDir`"",
-            '--window-size=1040,820', '--no-first-run', '--no-default-browser-check', '--disable-features=Translate')
+            '--window-size=1040,820', '--no-first-run', '--no-default-browser-check',
+            '--disable-extensions', '--disable-sync', '--disable-background-networking', '--disable-component-update',
+            '--disable-default-apps', '--no-pings', '--disable-breakpad', '--renderer-process-limit=1',
+            '--disable-features=Translate,SpareRendererForSitePerProcess,msEdgeShopping,msEdgeSidebarV2,EdgeCollections,msUndersideButton')
     } else {
         Start-Process $url   # no Edge or Chrome: the default browser
     }
