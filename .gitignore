@@ -1,3 +1,7 @@
 node_modules/
 config.json
 data/
+.env
+.env.*
+*.log
+.claude/settings.local.json
