@@ -15,6 +15,7 @@ const deck = require('./deck');
 const procs = require('./procs');
 const notes = require('./notes');
 const approvals = require('./approvals');
+const hotspot = require('./hotspot');
 const pkg = require('../package.json');
 
 const PAGES = ['home', 'deck', 'desk', 'system', 'claude'];
@@ -30,7 +31,7 @@ const TYPES = {
 
 // ---------------------------------------------------------------- state & SSE
 // Kept state: sent in full to every new panel. Transient events (notify, goto) are not kept.
-const state = { stats: null, media: null, weather: null, claude: null, procs: null, deck: null, notes: null, approvals: [] };
+const state = { stats: null, media: null, weather: null, claude: null, procs: null, deck: null, notes: null, approvals: [], hotspot: null };
 const clients = new Set();
 let lastRequest = 0;
 
@@ -271,6 +272,12 @@ async function route(req, res) {
     return json(res, 200, { ok: approvals.answer(a[1], body.decision) });
   }
 
+  const hs = p.match(/^\/api\/hotspot\/(on|off)$/);
+  if (hs && req.method === 'POST') {
+    const r = await hotspot.set(hs[1] === 'on');
+    return json(res, 200, r.ok ? { ok: true, on: r.on, ssid: r.ssid } : { ok: false, error: r.error });
+  }
+
   if (p === '/api/weather/city' && req.method === 'POST') {
     const body = await readBody(req);
     return json(res, 200, await weather.setCity(body.city));
@@ -308,7 +315,7 @@ server.listen(config.port, config.host, () => {
   console.log(`  PadBox ${pkg.version} is running.`);
   console.log('');
   console.log('  On the iPad, open Safari and go to:');
-  for (const a of real) console.log(`      ${url(a.ip)}    (${a.name})`);
+  for (const a of real) console.log(`      ${url(a.ip)}    (${a.ip === hotspot.IP ? "this PC's hotspot" : a.name})`);
   if (!real.length) console.log(`      ${url('<this-pc-ip>')}`);
   if (virtual.length) console.log(`  Virtual adapters, usually not reachable: ${virtual.map((a) => a.ip).join(', ')}`);
   console.log('');
@@ -328,6 +335,16 @@ procs.start(update('procs'));
 state.deck = deck.list();
 state.notes = Object.assign({}, notes.get());
 approvals.setOnChange(update('approvals'));
+
+// Mobile hotspot. Announce the fixed address whenever it comes on.
+let hotspotWasOn = null;
+hotspot.start((h) => {
+  update('hotspot')(h);
+  if (h.on && hotspotWasOn !== true) {
+    console.log(`  Hotspot "${h.ssid}" is on. iPad address: http://${hotspot.IP}:${config.port}/?t=${config.token}`);
+  }
+  if (!h.busy && h.state !== 'Unknown') hotspotWasOn = !!h.on;
+}, isActive, { autoStart: config.hotspot.autoStart, wanted: process.env.PADBOX_HOTSPOT === 'wanted' });
 
 function shutdown() { media.stop(); process.exit(0); }
 process.on('SIGINT', shutdown);

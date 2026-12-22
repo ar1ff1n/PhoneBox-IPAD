@@ -47,6 +47,60 @@ On the iPad:
 3. **Settings → Display & Brightness → Auto-Lock → Never**, and keep it on the charger.
    **Settings → General → Accessibility → Guided Access** stops accidental exits.
 
+## PadBox as a PC app
+
+The same dashboard also runs as an app on the PC itself:
+
+```powershell
+npm run shortcuts
+```
+
+This creates **PadBox** (desktop and Start menu) and **Connect iPad** (desktop). Opening **PadBox**:
+
+- starts the agent in the background, with no console window (output goes to `data/padbox.log`);
+- opens the dashboard in its own window: Edge (or Chrome) in app mode, with no address bar and its own
+  taskbar button. It uses a separate browser profile in `data/app-window`, so it stays out of your normal
+  browsing. The panel scales to fill whatever size you make the window;
+- puts a **PadBox icon in the tray** by the clock. Double-click it to reopen the window. Right-click it for:
+  **Hotspot for the iPad** (on/off, with the number of connected devices), **Copy iPad address**, **Start
+  with Windows**, **Show log** and **Quit PadBox**.
+
+Only one PadBox runs at a time: opening the shortcut again just opens another window. If the agent crashes,
+the tray restarts it, giving up after 3 crashes in a minute. When PadBox is already running from `npm start`
+or **Connect iPad**, the tray attaches to that copy, and quitting the tray leaves that copy running.
+Closing the window leaves PadBox running for the iPad; quit it from the tray icon.
+
+`npm run app` starts the same app from a terminal.
+
+## Connect the iPad through the PC's hotspot (one click)
+
+No router, or a Wi-Fi network that keeps devices apart? Let the PC run its own Wi-Fi hotspot and have the
+iPad join that. Bluetooth can't do this job: Safari on iOS 10 has no Bluetooth access, and an iPad can't join
+a network shared from a PC over Bluetooth.
+
+```powershell
+npm run shortcuts
+```
+
+This puts **Connect iPad** on the desktop (next to **PadBox**, see above). Double-click it to:
+
+1. turn on Windows Mobile Hotspot, sharing the PC's current connection so weather still works;
+2. show the hotspot's name and password;
+3. start PadBox in that window, or tell an already running PadBox that the hotspot is on.
+
+On its own hotspot the PC is always **`192.168.137.1`**, so the panel's address never changes:
+`http://192.168.137.1:8765/?t=<token>`. Join the hotspot on the iPad once (Settings → Wi-Fi), add that
+address to the Home Screen, and from then on the iPad rejoins by itself.
+
+- The **Hotspot** button at the top of the **System** page shows how many devices are connected, and switches
+  the hotspot off or on.
+- Windows switches an empty hotspot off after a few minutes. While PadBox runs, it turns the hotspot back on
+  if it turned the hotspot on in the first place. If the hotspot goes off while devices are connected, PadBox
+  takes that as a deliberate switch-off and leaves it off.
+- `npm run connect` is the same as the Connect iPad shortcut; `npm run hotspot:on` / `hotspot:off` only switch it.
+- Set `hotspot.autoStart` in `config.json` to turn it on every time PadBox starts.
+- Change the hotspot's name or password in Windows Settings → Network & internet → Mobile hotspot.
+
 ## Using it
 
 | Page | What's on it |
@@ -144,6 +198,7 @@ feature off without uninstalling the hook.
 | `claude.prompts` | `true` | Show permission prompts on the iPad (needs `npm run hook:install`) |
 | `claude.promptTimeoutSec` | `120` | How long a prompt waits on the iPad before falling back to the terminal. Run `npm run hook:install` again after changing it |
 | `claude.notifyFinished` | `true` | "Claude finished" notification when a session hands back to you |
+| `hotspot.autoStart` | `false` | Turn on the PC's Wi-Fi hotspot whenever PadBox starts |
 | `deck` | 12 Windows shortcuts | Shortcut deck buttons (see above) |
 
 Notes and the checklist are stored in `data/notes.json`.
@@ -175,10 +230,12 @@ server/helper.ps1    WinRT media session, Core Audio, key presses, process list 
 server/deck.js       shortcut deck
 server/notes.js      notes and checklist storage
 server/approvals.js  Claude Code permission prompts
+server/hotspot.js    Windows Mobile Hotspot on/off/status (runs hotspot.ps1)
 server/weather.js    Open-Meteo forecast, sunrise/sunset, air quality
 server/claude.js     incremental parser for Claude Code transcripts
 public/              the iPad panel (index.html, style.css, app.js, icons)
-scripts/             ES5 check, icon generator, Claude Code hook installer
+scripts/             ES5 check, icon generator, Claude Code hook installer, shortcuts,
+                     padbox-app.ps1 (PC app: tray + window), connect-ipad.js (hotspot + agent)
 ```
 
 ## Platform notes

@@ -7,6 +7,11 @@
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
+    "connect": "node scripts/connect-ipad.js",
+    "app": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/padbox-app.ps1",
+    "shortcuts": "node scripts/make-shortcuts.js",
+    "hotspot:on": "powershell -NoProfile -ExecutionPolicy Bypass -File server/hotspot.ps1 on",
+    "hotspot:off": "powershell -NoProfile -ExecutionPolicy Bypass -File server/hotspot.ps1 off",
     "check": "node scripts/check-es5.js",
     "icon": "node scripts/make-icon.js",
     "hook:install": "node scripts/claude-hook.js install",

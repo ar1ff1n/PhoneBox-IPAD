@@ -745,6 +745,33 @@
     $('disks').innerHTML = '<div class="mod"><span class="mod-n">12</span>Storage</div><div class="disk-row">' + (html || '<div class="muted">Reading disks…</div>') + '</div>';
   }
 
+  // ---- mobile hotspot: lets the iPad join the PC directly, at a fixed address
+  function renderHotspot() {
+    var h = S.hotspot, btn = $('hs-btn');
+    if (!h || !h.available) { btn.style.display = 'none'; return; }
+    btn.style.display = '';
+    btn.className = 'hs-btn' + (h.busy ? ' busy' : h.on ? ' on' : '');
+    var label = h.busy ? 'Hotspot…' : !h.on ? 'Hotspot off' :
+      'Hotspot · ' + h.clients + ' device' + (h.clients === 1 ? '' : 's');
+    text($('hs-label'), label);
+  }
+  $('hs-btn').addEventListener('click', function () {
+    var h = S.hotspot;
+    if (!h || h.busy) return;
+    var viaHotspot = window.location.hostname === h.ip;
+    if (h.on) {
+      var warn = viaHotspot ? '\nThis iPad is connected through it and will lose the panel until you turn it on again from the PC.' : '';
+      if (!window.confirm('Turn off the hotspot "' + h.ssid + '"?' + warn)) return;
+    } else if (!window.confirm('Turn on this PC\'s Wi-Fi hotspot "' + h.ssid + '"?\nThe iPad can then join it and open http://' + h.ip + ':' + window.location.port + '/')) {
+      return;
+    }
+    var on = !h.on;
+    request('POST', '/api/hotspot/' + (on ? 'on' : 'off'), {}, function (status, data) {
+      if (data && data.ok) toast('Hotspot ' + (on ? 'on' : 'off'), on ? 'Join "' + data.ssid + '", then open ' + h.ip + ':' + window.location.port : '', 'success', false);
+      else if (status) toast('Hotspot', (data && data.error) || 'PC did not respond', 'error', false);
+    });
+  }, false);
+
   // ---- top processes (sampled on the PC only while this page is open)
   var procsWatch = null;
   function watchProcs() {
@@ -888,11 +915,12 @@
     if (kind === 'stats') { renderMini(); renderSystem(); }
     if (kind === 'claude') { claudeAt = Date.now(); claudeNotifications(data); renderMini(); renderClaude(); }
     if (kind === 'procs') renderProcs();
+    if (kind === 'hotspot') renderHotspot();
     if (kind === 'deck') renderDeck();
     if (kind === 'notes') renderNotes();
     if (kind === 'approvals') { approvalsAt = Date.now(); renderPrompt(); }
   }
-  var KINDS = ['stats', 'media', 'weather', 'claude', 'procs', 'deck', 'notes', 'approvals'];
+  var KINDS = ['stats', 'media', 'weather', 'claude', 'procs', 'deck', 'notes', 'approvals', 'hotspot'];
   function applySnapshot(data) {
     apply('hello', data.hello);
     for (var i = 0; i < KINDS.length; i++) if (data[KINDS[i]]) apply(KINDS[i], data[KINDS[i]]);
@@ -948,10 +976,20 @@
   }, false);
 
   // ================================================================== start
+  // The PC app window (?app=pc): scale the panel as if the window were a 1024 x 768 iPad,
+  // so it fills any window size evenly instead of leaving iPad-sized text on a big monitor.
+  var PC = /[?&]app=pc(&|$)/.test(window.location.search);
+  function fitWindow() {
+    if (!PC) return;
+    var z = Math.max(0.5, Math.min(window.innerWidth / 1024, window.innerHeight / 768));
+    document.documentElement.style.zoom = String(Math.round(z * 1000) / 1000);
+  }
+  if (PC) document.documentElement.className += ' pc';
+  fitWindow();
   layoutPages();
   goTo(page);
   renderTimer();
-  window.addEventListener('resize', function () { layoutPages(); renderVisible(); }, false);
+  window.addEventListener('resize', function () { fitWindow(); layoutPages(); renderVisible(); }, false);
   window.addEventListener('orientationchange', function () { setTimeout(function () { layoutPages(); renderVisible(); }, 300); }, false);
   tickClock();
   setInterval(function () { tickClock(); tickProgress(); tickPrompt(); }, 1000);

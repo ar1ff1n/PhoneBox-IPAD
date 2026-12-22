@@ -9,6 +9,7 @@
 <meta name="format-detection" content="telephone=no">
 <link rel="apple-touch-icon" sizes="152x152" href="icon-152.png">
 <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
+<link rel="icon" type="image/png" sizes="180x180" href="icon-180.png">
 <title>PadBox</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -105,7 +106,10 @@
     <section class="page" id="p-system">
       <div class="sys-head">
         <div><span class="host" id="sys-host">PC</span> <span class="muted" id="sys-os"></span></div>
-        <div class="muted" id="sys-uptime"></div>
+        <div class="sys-right">
+          <div class="muted" id="sys-uptime"></div>
+          <button class="hs-btn" id="hs-btn" style="display:none"><span class="led"></span><span id="hs-label">Hotspot</span></button>
+        </div>
       </div>
       <div class="sys-grid">
         <div class="sys-main">

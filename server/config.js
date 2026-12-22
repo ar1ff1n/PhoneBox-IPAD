@@ -13,7 +13,8 @@ const DEFAULTS = {
   host: '0.0.0.0',
   token: '',
   weather: { city: '', lat: null, lon: null, units: 'metric' },
-  claude: { dir: '', windowHours: 24, maxSessions: 8, prompts: true, promptTimeoutSec: 120, notifyFinished: true }
+  claude: { dir: '', windowHours: 24, maxSessions: 8, prompts: true, promptTimeoutSec: 120, notifyFinished: true },
+  hotspot: { autoStart: false }
 };
 
 function genToken() {
